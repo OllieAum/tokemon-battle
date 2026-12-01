@@ -14,8 +14,9 @@ Routes:
     POST /api/create     새 방 만들기 {size} -> {code}
     GET  /api/room       방 정보 ?code=
     POST /api/join       방에 들어가기 {code, name, team} -> {pid}
-    GET  /api/state      대전 상태 ?code=&pid=&v=&l=
-    GET  /api/watch      관전 ?code=&v=&l=&w=  (공개 정보만)
+    GET  /api/state      대전 상태 ?code=&pid=&v=&l=&c=  (c 이후 관전 채팅 포함)
+    GET  /api/watch      관전 ?code=&v=&l=&w=&c=  (공개 정보만, c 이후 관전 채팅 포함)
+    POST /api/chat       관전 채팅 {code, text} (관전자만, 120자, 1초에 한 번)
     POST /api/choose     팀 공개 후 싸울 3마리 고르기 {code, pid, picks}
     POST /api/action     기술/교체 고르기 {code, pid, kind, index}
     GET  /api/gyms       연습 모드 체육관 목록과 내 뱃지
@@ -289,7 +290,20 @@ async def join(request: Request) -> dict:
     return {"pid": pid, "code": code}
 
 
+def _feeds(out: dict, code: str, c: int) -> dict:
+    """새 관전 채팅(번호 c 이후)을 응답에 붙인다. 방이 바뀌지 않은 응답(same)에도 붙는다."""
+    if c >= 0 and not out.get("gone"):
+        chat = store.feed_since(code, "chat", c)
+        if chat:
+            out["chat"] = chat
+    return out
+
+
 @app.get("/api/state")
+def state_route(code: str = "", pid: str = "", v: int = 0, l: int = -1, c: int = -1) -> dict:  # noqa: E741
+    return _feeds(state(code, pid, v, l), _code(code), engine.clamp_int(c, -1, 10**9, -1))
+
+
 def state(code: str = "", pid: str = "", v: int = 0, l: int = -1) -> dict:  # noqa: E741
     code = _code(code)
     if not PID_RE.match(pid or ""):
@@ -340,6 +354,10 @@ def _load_ticked(code: str):
 
 
 @app.get("/api/watch")
+def watch_route(code: str = "", v: int = 0, l: int = -1, w: str = "", c: int = -1) -> dict:  # noqa: E741
+    return _feeds(watch(code, v, l, w), _code(code), engine.clamp_int(c, -1, 10**9, -1))
+
+
 def watch(code: str = "", v: int = 0, l: int = -1, w: str = "") -> dict:  # noqa: E741
     """관전. pid 없이 누구나 볼 수 있고, 공개 정보만 받는다. w 는 관전자 화면이 만든 임의 id (관전 인원 세기용)."""
     code = _code(code)
@@ -360,6 +378,33 @@ def watch(code: str = "", v: int = 0, l: int = -1, w: str = "") -> dict:  # noqa
     if room is None:
         return {"gone": True}
     return dict(room.spectate(v, since), watchers=store.watchers(code))
+
+
+CHAT_MAX = 120
+
+
+@app.post("/api/chat")
+async def chat(request: Request) -> dict:
+    """관전 채팅 {code, text}. 관전자만 쓴다 (그 방 선수는 감정표현을 쓴다). 이름은 로그인 정보로."""
+    body = await _body(request)
+    code = _code(body.get("code"))
+    text = re.sub(r"[\x00-\x1f\x7f]", " ", str(body.get("text") or "")).strip()[:CHAT_MAX]
+    if not text:
+        raise Fail("메시지를 입력해 주세요.")
+    uid = _uid(request)
+    room = await run_in_threadpool(store.load, code)
+    if room is None:
+        raise Fail("방을 찾지 못했어요.", 404)
+    if uid and any(p.get("uid") == uid for p in room.players):
+        raise Fail("선수는 관전 채팅을 쓸 수 없어요. 감정표현을 써 주세요.")
+    if not await run_in_threadpool(store.rate_ok, "chat", code, uid or "anon", 1):
+        raise Fail("너무 빨라요. 잠시 후 보내 주세요.", 429)
+    try:
+        name = await run_in_threadpool(records.name_of, uid, _login_name(request)) if uid else _login_name(request)
+    except Exception:  # noqa: BLE001
+        name = _login_name(request)
+    i = await run_in_threadpool(store.feed_append, code, "chat", {"name": (name or "관전자")[:12], "text": text})
+    return {"ok": True, "i": i}
 
 
 @app.post("/api/action")
