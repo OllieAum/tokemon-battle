@@ -78,3 +78,21 @@ def test_spectator_follows_battle_and_room_close(c):
 def test_watch_rejects_bad_code(c):
     assert c.get("/api/watch", params={"code": "zz"}).status_code == 400
     assert c.get("/api/watch", params={"code": "ZZZZ"}).json() == {"gone": True}
+
+
+def test_spectator_does_not_advance_timeouts(c, app_main: ModuleType):
+    """선수가 자리를 비웠을 때 관전자의 조회만으로 대전이 자동 진행되면 안 된다."""
+    store = importlib.import_module(app_main.__name__.rsplit(".", 1)[0] + ".store")
+    code, pa, pb = _battle(c)
+    with store.lock(code):
+        room = store.load(code)
+        room.deadline = 1.0  # 제한 시간이 이미 지난 상태
+        store.save(room)
+    before = store.load(code).v
+    for _ in range(3):
+        w = c.get("/api/watch", params={"code": code}).json()
+    assert store.load(code).v == before  # 관전자는 아무것도 바꾸지 않는다
+    assert not any("시간 초과" in e["t"] for e in w["log"])
+    # 선수가 돌아와 조회하면 그때 자동 선택이 일어난다
+    p = c.get("/api/state", params={"code": code, "pid": pa}).json()
+    assert any("시간 초과" in e["t"] for e in p["log"])

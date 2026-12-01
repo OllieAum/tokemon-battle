@@ -283,11 +283,12 @@ def watch(code: str = "", v: int = 0, l: int = -1, w: str = "") -> dict:  # noqa
     if ver is None:
         return {"gone": True}
     deadline = ver.get("deadline")
-    expired = bool(deadline) and time.time() >= deadline
-    if ver.get("v") == v and not expired:
+    if ver.get("v") == v:
         left = max(0.0, deadline - time.time()) if deadline else None
         return {"same": True, "v": v, "left": left, "watchers": store.watchers(code)}
-    room = _load_ticked(code)
+    # 관전자는 제한 시간 자동 선택(tick)을 일으키지 않는다. 선수들이 자리를 비웠을 때
+    # 관전자의 조회만으로 대전이 자동으로 끝까지 진행돼 전적·레이팅에 남는 일을 막는다.
+    room = store.load(code)
     if room is None:
         return {"gone": True}
     return dict(room.spectate(v, since), watchers=store.watchers(code))

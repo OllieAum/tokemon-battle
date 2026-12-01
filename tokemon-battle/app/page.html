@@ -971,13 +971,20 @@ function renderControls(waiting){
 
 /* ---------- 대전: 연출 ---------- */
 const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const wait = ms => new Promise(r => setTimeout(r, RM ? Math.min(ms, 140) : ms));
+/* 탭이 뒤로 가 있으면(document.hidden) Chrome 이 애니메이션을 멈춰 finished 가 끝나지 않는다.
+   그러면 playing 이 풀리지 않아 기술 버튼이 계속 잠긴다. 그래서 숨은 탭에서는 연출을 건너뛰고,
+   보이는 탭에서도 연출 한 단계가 정해진 시간보다 길어지면 기다리지 않고 넘어간다. */
+const quiet = () => RM || document.hidden;
+const timeout = ms => new Promise(r => setTimeout(r, ms));
+const wait = ms => document.hidden ? Promise.resolve() : timeout(RM ? Math.min(ms, 140) : ms);
 const rnd = (a, b) => a + Math.random() * (b - a);
 const pick = a => a[Math.floor(Math.random() * a.length)];
 const T = (dx, dy, extra) => `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px)) ${extra || ''}`;
 function anim(el, frames, opts){
-  if(!el || RM) return Promise.resolve();
-  return el.animate(frames, opts).finished.catch(() => {});
+  if(!el || quiet()) return Promise.resolve();
+  const a = el.animate(frames, opts);
+  const limit = ((opts && opts.duration) || 0) + ((opts && opts.delay) || 0) + 400;
+  return Promise.race([a.finished.catch(() => {}), timeout(limit)]);
 }
 function pos(side){
   const f = document.getElementById('field').getBoundingClientRect(), r = spr(side).getBoundingClientRect();
@@ -991,9 +998,9 @@ function part(x, y, shape, color, w, h){
   return d;
 }
 function fly(d, frames, ms, delay, easing){
-  if(RM){ d.remove(); return Promise.resolve(); }
-  return d.animate(frames, {duration: ms, delay: delay || 0, easing: easing || 'ease-out', fill: 'both'}).finished
-    .then(() => d.remove(), () => d.remove());
+  if(quiet()){ d.remove(); return Promise.resolve(); }
+  const a = d.animate(frames, {duration: ms, delay: delay || 0, easing: easing || 'ease-out', fill: 'both'});
+  return Promise.race([a.finished.catch(() => {}), timeout(ms + (delay || 0) + 400)]).then(() => d.remove());
 }
 /* 타입별 이펙트: 색, 입자 모양, 움직임 */
 const FX = {
@@ -1078,7 +1085,7 @@ function motion(cfg, p, power){
       }
     }
     fxEl.appendChild(svg);
-    jobs.push(svg.animate([{opacity:0},{opacity:1,offset:.1},{opacity:.1,offset:.35},{opacity:1,offset:.5},{opacity:0}], {duration: 460}).finished.then(() => svg.remove(), () => svg.remove()));
+    jobs.push(anim(svg, [{opacity:0},{opacity:1,offset:.1},{opacity:.1,offset:.35},{opacity:1,offset:.5},{opacity:0}], {duration: 460}).then(() => svg.remove()));
     jobs.push(flash(cfg.c[1], 300, .5));
     jobs.push(motion({c:cfg.c, shape:'diamond', mo:'burst'}, p, power * .6));
   }else if(mo === 'slash'){
@@ -1091,9 +1098,9 @@ function motion(cfg, p, power){
   return Promise.all(jobs);
 }
 function flash(color, ms, peak){
-  const el = document.getElementById('flash'); if(!el || RM) return Promise.resolve();
+  const el = document.getElementById('flash'); if(!el || quiet()) return Promise.resolve();
   el.style.background = color;
-  return el.animate([{opacity:0},{opacity:peak || .6,offset:.25},{opacity:0}], {duration: ms}).finished.catch(() => {});
+  return anim(el, [{opacity:0},{opacity:peak || .6,offset:.25},{opacity:0}], {duration: ms});
 }
 function shake(el, amp, ms){
   const fr = [{transform:'translateX(0)'}];
@@ -1233,7 +1240,8 @@ async function playEntry(e){
   const apply = () => { if(!applied){ applied = true; applySnap(e.snap); } };
   addLog(e);
   if(e.fx){
-    try{ await playFx(e.fx, apply); }catch(err){ /* 연출이 실패해도 진행은 계속 */ }
+    // 연출이 실패하거나 멈춰도 진행은 계속 (한 단계 최대 4초)
+    try{ await Promise.race([playFx(e.fx, apply), timeout(4000)]); }catch(err){}
   }
   apply();
   await wait(e.fx ? (e.fx.k === 'hit' || e.fx.k === 'heal' || e.fx.k === 'dot' || e.fx.k === 'recoil' ? 520 : 200) : (e.k === 'turn' ? 200 : 420));
