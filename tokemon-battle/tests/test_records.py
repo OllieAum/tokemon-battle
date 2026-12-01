@@ -60,14 +60,12 @@ def _play_out(c, code, pids, users):
 def test_finished_match_is_recorded(client):
     c = client
     code, pa, pb = _start(c)
-    assert c.get("/api/h2h", params={"code": code, "pid": pa}, headers=_as("a@x.net")).json() == {
-        "ok": True,
-        "name": "비",
-        "w": 0,
-        "l": 0,
-        "d": 0,
-    }
+    h = c.get("/api/h2h", params={"code": code, "pid": pa}, headers=_as("a@x.net")).json()
+    assert (h["ok"], h["name"], h["w"], h["l"], h["d"]) == (True, "비", 0, 0, 0)
     st = _play_out(c, code, (pa, pb), ("a@x.net", "b@x.net"))
+    h = c.get("/api/h2h", params={"code": code, "pid": pa}, headers=_as("a@x.net")).json()
+    expect = {"you": 16, "opp": -16, "draw": 0}[st["winner"]]
+    assert h["last"]["delta"] == expect and h["last"]["rating"] == 1000 + expect
 
     a = c.get("/api/profile", headers=_as("a@x.net")).json()
     b = c.get("/api/profile", headers=_as("b@x.net")).json()
@@ -117,3 +115,39 @@ def test_name_is_kept(client):
     c = client
     _start(c)
     assert c.get("/api/me", headers=_as("a@x.net")).json()["trainer"] == "에이"
+
+
+def test_elo_math(app_main: ModuleType):
+    rec = importlib.import_module(app_main.__name__.rsplit(".", 1)[0] + ".records")
+    assert rec.elo_delta(1000, 1000, 1.0) == 16  # 같은 점수끼리 이기면 +16
+    assert rec.elo_delta(1000, 1000, 0.5) == 0
+    assert rec.elo_delta(1200, 1000, 1.0) == 8  # 강한 쪽이 이기면 조금
+    assert rec.elo_delta(1000, 1200, 1.0) == 24  # 약한 쪽이 이기면 많이
+
+
+def test_rating_moves_after_match(client):
+    c = client
+    code, pa, pb = _start(c, a_moves=("splash",), b_moves=("splash",))
+    h = c.get("/api/h2h", params={"code": code, "pid": pa}, headers=_as("a@x.net")).json()
+    assert (h["rating"], h["opp_rating"], h["if"]) == (1000, 1000, {"w": 16, "d": 0, "l": -16})
+    assert "last" not in h
+    c.post("/api/leave", json={"code": code, "pid": pa}, headers=_as("a@x.net"))  # a 기권패
+
+    a = c.get("/api/profile", headers=_as("a@x.net")).json()
+    b = c.get("/api/profile", headers=_as("b@x.net")).json()
+    assert (a["rating"], b["rating"]) == (984, 1016)
+    assert (a["rank"], b["rank"], a["players"]) == (2, 1, 2)
+    assert [r["rating"] for r in a["ranking"]] == [1016, 984]
+
+    # 다음 판: 점수 차이가 있으니 a 가 이기면 16 보다 많이 오른다
+    code, pa, pb = _start(c, a_moves=("splash",), b_moves=("splash",))
+    h = c.get("/api/h2h", params={"code": code, "pid": pa}, headers=_as("a@x.net")).json()
+    assert h["if"]["w"] == 17 and h["last"]["delta"] == -16 and h["last"]["rating"] == 984
+    c.post("/api/leave", json={"code": code, "pid": pb}, headers=_as("b@x.net"))  # b 기권패
+    h = c.get("/api/profile", headers=_as("a@x.net")).json()
+    assert h["rating"] == 1001
+
+
+def test_new_player_starts_at_1000(client):
+    p = client.get("/api/profile", headers=_as("new@x.net")).json()
+    assert p["rating"] == 1000 and p["rank"] is None

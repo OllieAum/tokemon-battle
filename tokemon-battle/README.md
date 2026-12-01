@@ -16,6 +16,7 @@ PokeTokenBar에서 모은 포켓몬으로 사내 동료와 턴제 대전을 하�
 - 아이디는 사내 로그인 이메일(플랫폼이 확인한 값)이라 다른 사람 이름으로 대전할 수 없다.
 - 끝난 대전은 한 판씩 `matches` 에 남고, 승패·상대전적·순위는 그 기록으로 계산한다.
 - 대전 중에 나가면 기권패. 같은 계정끼리 한 대전은 남기지 않는다.
+- 레이팅(Elo): 모두 1000점에서 시작, K=32. 같은 점수끼리면 이긴 쪽 +16 / 진 쪽 -16, 점수가 높은 상대를 이길수록 많이 오른다. 기록된 대전을 순서대로 다시 계산하므로 따로 저장하는 점수가 없다. 순위는 레이팅 순.
 - 저장소: `PLAYDB_DATABASE_ID`·`PLAYDB_TOKEN` 이 있으면 playdb, 없으면 Redis(임시). playdb 테이블:
   - `players`: id BIGINT PK auto, uid VARCHAR(120) UNIQUE, name VARCHAR(24), updated_at DATETIME
   - `matches`: id BIGINT PK auto, created_at DATETIME, p1 VARCHAR(120), p2 VARCHAR(120), winner VARCHAR(120) NULL, size TINYINT, turns INT, reason VARCHAR(12)

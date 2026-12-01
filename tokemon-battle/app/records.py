@@ -8,7 +8,8 @@ playdb 테이블 (테이블 생성 API 로 한 번 만든다. README 참고)
 - players(id, uid UNIQUE, name, updated_at)            uid = 로그인 이메일, name = 트레이너 이름
 - matches(id, created_at, p1, p2, winner, size, turns, reason)   winner 가 NULL 이면 무승부
 
-승패·상대전적·순위는 matches 만 보고 계산한다. 따로 세는 숫자가 없어서 어긋날 일이 없다.
+승패·상대전적·레이팅·순위는 matches 만 보고 계산한다. 따로 세는 숫자가 없어서 어긋날 일이 없다.
+레이팅은 Elo: 모두 1000점에서 시작, K=32, 대전 순서대로 다시 계산한다.
 """
 
 from __future__ import annotations
@@ -181,19 +182,75 @@ def _wld(rows, uid):
     return {"w": w, "l": l, "d": d}
 
 
+# ----------------------------------------------------------------------------
+# 레이팅 (Elo). 모두 1000점에서 시작해 기록된 대전을 순서대로 다시 계산한다.
+# ----------------------------------------------------------------------------
+START_RATING = 1000
+K = 32  # 한 판에 움직일 수 있는 최대 점수
+
+
+def expected(ra: float, rb: float) -> float:
+    """a 가 b 를 이길 기대값 (0~1). 400점 차이면 약 10:1."""
+    return 1 / (1 + 10 ** ((rb - ra) / 400))
+
+
+def elo_delta(ra: int, rb: int, score: float) -> int:
+    """a 의 점수 변화. score 는 승 1, 무 0.5, 패 0. b 는 정확히 반대 부호로 움직인다."""
+    return round(K * (score - expected(ra, rb)))
+
+
+def ratings() -> tuple[dict[str, int], dict]:
+    """(지금 레이팅, 대전 id -> {uid: (변화, 경기 후 점수)})"""
+    return _cached("ratings", _compute_ratings)
+
+
+def _compute_ratings():
+    cur: dict[str, int] = {}
+    changes: dict = {}
+    for m in sorted(all_matches(), key=lambda m: m["id"]):
+        a, b = m["p1"], m["p2"]
+        ra, rb = cur.get(a, START_RATING), cur.get(b, START_RATING)
+        score = 0.5 if m.get("winner") is None else (1.0 if m["winner"] == a else 0.0)
+        d = elo_delta(ra, rb, score)
+        cur[a], cur[b] = ra + d, rb - d
+        changes[m["id"]] = {a: (d, cur[a]), b: (-d, cur[b])}
+    return cur, changes
+
+
+def rating_of(uid: str) -> int:
+    return ratings()[0].get(uid, START_RATING)
+
+
 def head_to_head(uid: str, other: str) -> dict:
     rows = [m for m in all_matches() if {m["p1"], m["p2"]} == {uid, other}]
-    return _wld(rows, uid)
+    cur, changes = ratings()
+    me, opp = cur.get(uid, START_RATING), cur.get(other, START_RATING)
+    out = dict(_wld(rows, uid), rating=me, opp_rating=opp)
+    # 이기면 / 비기면 / 지면 바뀔 점수 (대전 전에 보여 준다)
+    out["if"] = {"w": elo_delta(me, opp, 1.0), "d": elo_delta(me, opp, 0.5), "l": elo_delta(me, opp, 0.0)}
+    if rows:  # 가장 최근 대전의 점수 변화 (대전이 끝난 뒤 보여 준다)
+        last = max(rows, key=lambda m: m["id"])
+        delta, after = changes[last["id"]][uid]
+        out["last"] = {"id": last["id"], "delta": delta, "rating": after}
+    return out
 
 
 def profile(uid: str) -> dict:
     matches = all_matches()
+    cur, _ = ratings()
     mine = [m for m in matches if uid in (m["p1"], m["p2"])]
     rivals: dict[str, list] = {}
     for m in mine:
         rivals.setdefault(m["p2"] if m["p1"] == uid else m["p1"], []).append(m)
     rival_list = [
-        dict(name=name_of(o), games=len(rs), last=max(r["id"] for r in rs), **_wld(rs, uid)) for o, rs in rivals.items()
+        dict(
+            name=name_of(o),
+            games=len(rs),
+            rating=cur.get(o, START_RATING),
+            last=max(r["id"] for r in rs),
+            **_wld(rs, uid),
+        )
+        for o, rs in rivals.items()
     ]
     rival_list.sort(key=lambda r: -r["last"])
 
@@ -205,14 +262,31 @@ def profile(uid: str) -> dict:
     for p, rs in players.items():
         s = _wld(rs, p)
         games = s["w"] + s["l"] + s["d"]
-        ranking.append(dict(name=name_of(p), me=p == uid, games=games, rate=round(s["w"] * 100 / games), **s))
-    ranking.sort(key=lambda r: (-r["w"], -r["rate"], r["l"]))
+        ranking.append(
+            dict(
+                name=name_of(p),
+                me=p == uid,
+                games=games,
+                rating=cur.get(p, START_RATING),
+                rate=round(s["w"] * 100 / games),
+                **s,
+            )
+        )
+    ranking.sort(key=lambda r: (-r["rating"], -r["games"], r["name"]))
     for i, r in enumerate(ranking):
         r["rank"] = i + 1
     my_rank = next((r for r in ranking if r["me"]), None)
-    top = [r for r in ranking[:10]]
+    top = ranking[:10]
     if my_rank and my_rank not in top:
         top.append(my_rank)
     for r in rival_list:
         r.pop("last", None)
-    return {"record": _wld(mine, uid), "rivals": rival_list[:20], "ranking": top, "storage": storage_name()}
+    return {
+        "record": _wld(mine, uid),
+        "rating": cur.get(uid, START_RATING),
+        "rank": my_rank["rank"] if my_rank else None,
+        "players": len(ranking),
+        "rivals": rival_list[:20],
+        "ranking": top,
+        "storage": storage_name(),
+    }

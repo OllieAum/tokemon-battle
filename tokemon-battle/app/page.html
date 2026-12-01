@@ -163,6 +163,7 @@ input{border:2px solid var(--line);background:var(--panel);border-radius:10px;pa
 .wait{border:2px dashed var(--line);border-radius:14px;padding:28px;text-align:center}
 .wait .spin{display:inline-block;vertical-align:-3px;margin-right:8px}
 .result{font-size:28px;font-weight:800;margin:0 0 10px}
+#h2h-end{font-weight:800;font-size:16px;color:var(--ink)}
 @media (max-width:700px){.two,.cols{grid-template-columns:1fr}.field{height:300px}.spr img{height:88px}.spot.you .spr img{height:104px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}button:hover:not(:disabled){transform:none}.spin{animation-duration:2.4s}}
 </style>
@@ -184,7 +185,7 @@ const rarityTag = m => (m.rarity ? `<span class="rar r-${esc(m.rarity)}">${esc(R
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const chip = t => `<span class="chip" style="--c:${(TYPE[t]||[])[1]||'#777'}">${esc((TYPE[t]||[t])[0])}</span>`;
 
-let myId = '', prof = null, h2hText = '', endShown = false;
+let myId = '', prof = null, h2hText = '', endShown = false, endText = '';
 let me = {mons: [], teamMax: 6}, size = 3, picks = [], trainer = '', codeIn = '', code = null, pid = null, st = null, timer = null, busy = false;
 let lastLog = -1, queue = [], playing = false, built = false, entering = false, sawLobby = false;
 let files = null, folderName = '', openRooms = [], roomsTimer = null;
@@ -401,14 +402,15 @@ function profileHTML(){
   const r = prof.record, games = r.w + r.l + r.d;
   const rivals = prof.rivals.length
     ? `<table class="tbl"><thead><tr><th>상대</th><th class="n">대전</th><th class="n">상대전적</th></tr></thead><tbody>${
-        prof.rivals.map(x => `<tr><td>${esc(x.name)}</td><td class="n">${x.games}</td><td class="n">${wld(x)}</td></tr>`).join('')}</tbody></table>`
+        prof.rivals.map(x => `<tr><td>${esc(x.name)} <span class="sub" style="margin:0">${x.rating}점</span></td><td class="n">${x.games}</td><td class="n">${wld(x)}</td></tr>`).join('')}</tbody></table>`
     : `<p class="sub">아직 대전 기록이 없어요.</p>`;
   const ranking = prof.ranking.length
-    ? `<table class="tbl"><thead><tr><th class="n">#</th><th>트레이너</th><th class="n">전적</th><th class="n">승률</th></tr></thead><tbody>${
-        prof.ranking.map(x => `<tr class="${x.me ? 'me' : ''}"><td class="n">${x.rank}</td><td>${esc(x.name)}</td><td class="n">${wld(x)}</td><td class="n">${x.rate}%</td></tr>`).join('')}</tbody></table>`
+    ? `<table class="tbl"><thead><tr><th class="n">#</th><th>트레이너</th><th class="n">점수</th><th class="n">전적</th></tr></thead><tbody>${
+        prof.ranking.map(x => `<tr class="${x.me ? 'me' : ''}"><td class="n">${x.rank}</td><td>${esc(x.name)}</td><td class="n">${x.rating}</td><td class="n">${wld(x)}</td></tr>`).join('')}</tbody></table>`
     : `<p class="sub">아직 순위가 없어요.</p>`;
-  return `<div class="rec"><h2 style="margin:0">내 전적</h2><span class="big">${games ? wld(r) : '첫 대전 전'}</span>
-      ${games ? `<span>승률 ${Math.round(r.w * 100 / games)}%</span>` : ''}
+  return `<div class="rec"><h2 style="margin:0">내 전적</h2><span class="big">${prof.rating}점</span>
+      ${prof.rank ? `<span>${prof.rank}위 / ${prof.players}명</span>` : ''}
+      <span>${games ? `${wld(r)} · 승률 ${Math.round(r.w * 100 / games)}%` : '첫 대전 전 (1000점에서 시작)'}</span>
       <span class="who">아이디 ${esc(myId || '-')}</span></div>
     <div class="recs"><div><h2>상대전적</h2>${rivals}</div><div><h2>순위</h2>${ranking}</div></div>`;
 }
@@ -417,13 +419,33 @@ async function loadProfile(){
   const el = document.getElementById('profile');
   if(el) el.innerHTML = profileHTML();
 }
+const sign = n => (n > 0 ? '+' : '') + n;
+let h2hStartId = null;  // 대전 시작 때 본 마지막 대전 id. 끝난 뒤 이보다 새 기록이 이번 판이다
 async function loadH2H(){
-  if(!code || !pid) return;
-  try{
-    const r = await call(`/api/h2h?code=${encodeURIComponent(code)}&pid=${encodeURIComponent(pid)}`);
-    h2hText = r.ok ? `vs ${r.name} ${r.w + r.l + r.d ? wld(r) : '첫 대전'}` : (r.same ? '같은 계정끼리는 전적에 남지 않아요' : '');
-  }catch(e){ h2hText = ''; }
+  if(!code || !pid) return null;
+  let r = null;
+  try{ r = await call(`/api/h2h?code=${encodeURIComponent(code)}&pid=${encodeURIComponent(pid)}`); }catch(e){}
+  if(r && r.ok){
+    if(h2hStartId === null) h2hStartId = r.last ? r.last.id : 0;
+    h2hText = `vs ${r.name} ${r.opp_rating}점 · 상대전적 ${r.w + r.l + r.d ? wld(r) : '첫 대전'} · 이기면 ${sign(r.if.w)} / 지면 ${sign(r.if.l)}`;
+  }else h2hText = r && r.same ? '같은 계정끼리는 전적과 점수에 남지 않아요' : '';
   const el = document.getElementById('h2h'); if(el) el.textContent = h2hText;
+  return r;
+}
+async function showResultDelta(){
+  const e2 = () => document.getElementById('h2h-end');
+  for(let i = 0; i < 4; i++){  // 기록이 저장되기까지 잠깐 걸릴 수 있어 몇 번 다시 본다
+    const r = await loadH2H();
+    if(!r || !r.ok){ if(e2()) e2().textContent = h2hText; return; }
+    if(r.last && r.last.id !== h2hStartId){
+      endText = `레이팅 ${sign(r.last.delta)} → ${r.last.rating}점 · 상대전적 ${wld(r)}`;
+      if(e2()) e2().textContent = endText;
+      return;
+    }
+    await new Promise(res => setTimeout(res, 1500));
+  }
+  const r = await loadH2H();  // 새로고침 등으로 시작 시점을 놓쳤으면 가장 최근 기록을 보여 준다
+  if(r && r.ok && r.last){ endText = `레이팅 ${sign(r.last.delta)} → ${r.last.rating}점 · 상대전적 ${wld(r)}`; if(e2()) e2().textContent = endText; }
 }
 
 /* ---------- 준비 화면 ---------- */
@@ -581,7 +603,7 @@ async function enter(asHost, joinCode){
 
 /* ---------- 대전: 상태 받기 ---------- */
 function startPolling(){
-  st = null; lastLog = -1; queue = []; playing = false; built = false; sawLobby = false; h2hText = ''; endShown = false;
+  st = null; lastLog = -1; queue = []; playing = false; built = false; sawLobby = false; h2hText = ''; endShown = false; endText = ''; h2hStartId = null;
   clearInterval(timer);
   timer = setInterval(poll, 700);
   poll();
@@ -639,7 +661,7 @@ async function poll(){
 }
 function leave(msg){
   clearInterval(timer); pid = null; code = null; st = null; queue = []; built = false; playing = false; forget();
-  h2hText = ''; endShown = false; prof = null;
+  h2hText = ''; endShown = false; endText = ''; h2hStartId = null; prof = null;
   renderSetup(); setErr(msg || ''); loadProfile();
 }
 async function send(kind, index){
@@ -741,10 +763,8 @@ function renderControls(waiting){
     const text = s.winner === 'you' ? '이겼다!' : s.winner === 'opp' ? '졌다…' : '무승부';
     el.innerHTML = `<p class="result">${text}</p><p class="sub" id="h2h-end"></p><button id="again" class="primary">방 비우고 다시 하기</button>`;
     document.getElementById('again').onclick = quit;
-    if(!endShown){
-      endShown = true;
-      loadH2H().then(() => { const e2 = document.getElementById('h2h-end'); if(e2) e2.textContent = h2hText ? '상대전적 ' + h2hText : ''; });
-    }else{ const e2 = document.getElementById('h2h-end'); if(e2) e2.textContent = h2hText ? '상대전적 ' + h2hText : ''; }
+    if(!endShown){ endShown = true; showResultDelta(); }
+    else{ const e2 = document.getElementById('h2h-end'); if(e2) e2.textContent = endText; }
     return;
   }
   const need = (playing || waiting) ? 'wait' : s.need;
