@@ -53,7 +53,8 @@ class PlaydbRecords:
         with self._client() as pdb:
             while True:  # 한 번에 1,000행까지라 id 순서로 나눠 받는다
                 res = pdb.query(
-                    "SELECT id, p1, p2, winner, created_at FROM matches WHERE id > %s ORDER BY id LIMIT 1000", [last]
+                    "SELECT id, p1, p2, winner, reason, created_at FROM matches WHERE id > %s ORDER BY id LIMIT 1000",
+                    [last],
                 )
                 rows = res.records
                 out.extend(rows)
@@ -273,6 +274,30 @@ def _compute_ratings():
 
 def rating_of(uid: str) -> int:
     return ratings()[0].get(uid, START_RATING)
+
+
+def recent_results(limit: int = 15) -> list[dict]:
+    """전광판: 최근 일반 대전 결과 (최신 먼저). 이긴 사람·진 사람 이름과 레이팅 변화."""
+    matches = sorted(all_matches(), key=lambda m: m["id"], reverse=True)[:limit]
+    _, changes = ratings()
+    out = []
+    for m in matches:
+        draw = m.get("winner") is None
+        win = m["p1"] if draw or m["winner"] == m["p1"] else m["p2"]
+        lose = m["p2"] if win == m["p1"] else m["p1"]
+        ch = changes.get(m["id"], {})
+        out.append(
+            {
+                "id": m["id"],
+                "winner": name_of(win),
+                "loser": name_of(lose),
+                "draw": draw,
+                "forfeit": m.get("reason") == "forfeit",
+                "delta": ch.get(win, (0, 0))[0],
+                "rating": ch.get(win, (0, 0))[1],
+            }
+        )
+    return out
 
 
 def head_to_head(uid: str, other: str) -> dict:
