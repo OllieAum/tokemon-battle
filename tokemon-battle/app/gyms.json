@@ -4,6 +4,9 @@
   "leader": "솔잎",
   "gym": "새싹 체육관",
   "typeText": "풀",
+  "types": [
+   "grass"
+  ],
   "badge": "새싹 배지",
   "iv": 6,
   "smart": 0.35,
@@ -156,6 +159,9 @@
   "leader": "윤슬",
   "gym": "물결 체육관",
   "typeText": "물",
+  "types": [
+   "water"
+  ],
   "badge": "물결 배지",
   "iv": 10,
   "smart": 0.45,
@@ -306,6 +312,9 @@
   "leader": "화린",
   "gym": "불씨 체육관",
   "typeText": "불꽃",
+  "types": [
+   "fire"
+  ],
   "badge": "불씨 배지",
   "iv": 14,
   "smart": 0.55,
@@ -455,6 +464,9 @@
   "leader": "벼리",
   "gym": "번개 체육관",
   "typeText": "전기",
+  "types": [
+   "electric"
+  ],
   "badge": "번개 배지",
   "iv": 18,
   "smart": 0.65,
@@ -605,6 +617,10 @@
   "leader": "단단",
   "gym": "바위 체육관",
   "typeText": "바위·땅",
+  "types": [
+   "rock",
+   "ground"
+  ],
   "badge": "바위 배지",
   "iv": 22,
   "smart": 0.75,
@@ -757,6 +773,10 @@
   "leader": "새벽",
   "gym": "마음 체육관",
   "typeText": "에스퍼·고스트",
+  "types": [
+   "psychic",
+   "ghost"
+  ],
   "badge": "새벽 배지",
   "iv": 26,
   "smart": 0.85,
@@ -907,6 +927,9 @@
   "leader": "무쇠",
   "gym": "강철 체육관",
   "typeText": "강철",
+  "types": [
+   "steel"
+  ],
   "badge": "무쇠 배지",
   "iv": 29,
   "smart": 0.95,
@@ -1060,6 +1083,9 @@
   "leader": "하늘",
   "gym": "용 체육관",
   "typeText": "드래곤",
+  "types": [
+   "dragon"
+  ],
   "badge": "하늘 배지",
   "iv": 31,
   "smart": 1.0,
