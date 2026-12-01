@@ -191,6 +191,8 @@ def delete(code):
     b.hdel(INDEX_KEY, code)
     b.delete(_ver_key(code))
     b.delete(_watch_key(code))
+    for kind in ("chat", "emote"):
+        b.delete(_feed_key(kind, code))
 
 
 def version(code):
@@ -232,6 +234,41 @@ def watchers(code):
         return sum(1 for t in json.loads(raw).values() if now - t < WATCH_ALIVE)
     except Exception:
         return 0
+
+
+# -- 방 피드 (관전 채팅·감정표현). 방마다 최근 것만 남긴다 --
+def _feed_key(kind, code):
+    return PREFIX + "feed:" + kind + ":" + code
+
+
+def feed_append(code, kind, item, cap=100):
+    """item 에 번호(i)를 붙여 넣고 그 번호를 돌려준다."""
+    b = backend()
+    with b.lock(PREFIX + "lock:feed:" + kind + ":" + code):
+        raw = b.get(_feed_key(kind, code))
+        try:
+            feed = json.loads(raw) if raw else {"n": 0, "items": []}
+        except Exception:
+            feed = {"n": 0, "items": []}
+        feed["n"] += 1
+        feed["items"] = (feed["items"] + [dict(item, i=feed["n"])])[-cap:]
+        b.set(_feed_key(kind, code), json.dumps(feed, ensure_ascii=False).encode(), ROOM_TTL)
+        return feed["n"]
+
+
+def feed_since(code, kind, since):
+    raw = backend().get(_feed_key(kind, code))
+    if not raw:
+        return []
+    try:
+        return [x for x in json.loads(raw)["items"] if x["i"] > since]
+    except Exception:
+        return []
+
+
+def rate_ok(kind, code, who, seconds):
+    """who 가 seconds 안에 같은 일을 또 하면 False (연타 방지)"""
+    return backend().set_nx(PREFIX + "rl:" + kind + ":" + code + ":" + who, b"1", seconds)
 
 
 def sprite(key):
