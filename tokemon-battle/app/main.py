@@ -17,6 +17,7 @@ Routes:
     GET  /api/state      대전 상태 ?code=&pid=&v=&l=&c=  (c 이후 관전 채팅 포함)
     GET  /api/watch      관전 ?code=&v=&l=&w=&c=  (공개 정보만, c 이후 관전 채팅 포함)
     POST /api/chat       관전 채팅 {code, text} (관전자만, 120자, 1초에 한 번)
+    POST /api/emote      선수 감정표현 {code, pid, e: 0~9} (2초에 한 번, 상태 조회 em 이후로 전달)
     POST /api/choose     팀 공개 후 싸울 3마리 고르기 {code, pid, picks}
     POST /api/action     기술/교체 고르기 {code, pid, kind, index}
     GET  /api/gyms       연습 모드 체육관 목록과 내 뱃지
@@ -47,8 +48,13 @@ app = create_app(title="tokemon-battle")
 logger.info("tokemon-battle: 전적 저장소 = {}", records.storage_name())
 
 # 상성표·성격표는 엔진 값을 그대로 화면에 넣는다 (화면 설명과 실제 대전 계산이 같도록)
+# 선수 감정표현 10개. 서버는 번호만 받는다 (임의 글자를 보낼 수 없게)
+EMOTES = ["👍", "👎", "😂", "😭", "😮", "😡", "🤔", "😎", "🔥", "👏"]
+EMOTE_FRESH = 10  # 이보다 오래된 감정표현은 새로 들어온 화면에 보내지 않는다 (초)
 _GAME_DATA = json.dumps(
-    {"chart": engine.CHART, "types": engine.TYPES, "natures": engine.NATURES}, ensure_ascii=False, separators=(",", ":")
+    {"chart": engine.CHART, "types": engine.TYPES, "natures": engine.NATURES, "emotes": EMOTES},
+    ensure_ascii=False,
+    separators=(",", ":"),
 )
 PAGE = (Path(__file__).parent / "page.html").read_text(encoding="utf-8").replace("/*__GAME_DATA__*/null", _GAME_DATA)
 CODE_RE = re.compile(r"^[A-Z0-9]{4}$")
@@ -290,18 +296,26 @@ async def join(request: Request) -> dict:
     return {"pid": pid, "code": code}
 
 
-def _feeds(out: dict, code: str, c: int) -> dict:
-    """새 관전 채팅(번호 c 이후)을 응답에 붙인다. 방이 바뀌지 않은 응답(same)에도 붙는다."""
-    if c >= 0 and not out.get("gone"):
+def _feeds(out: dict, code: str, c: int, em: int = -1) -> dict:
+    """새 관전 채팅(번호 c 이후)과 감정표현(번호 em 이후)을 응답에 붙인다. 방이 바뀌지 않은 응답(same)에도 붙는다."""
+    if out.get("gone"):
+        return out
+    if c >= 0:
         chat = store.feed_since(code, "chat", c)
         if chat:
             out["chat"] = chat
+    if em >= 0:
+        now = time.time()
+        emotes = [x for x in store.feed_since(code, "emote", em) if now - x.get("ts", 0) < EMOTE_FRESH]
+        if emotes:
+            out["emotes"] = emotes
     return out
 
 
 @app.get("/api/state")
-def state_route(code: str = "", pid: str = "", v: int = 0, l: int = -1, c: int = -1) -> dict:  # noqa: E741
-    return _feeds(state(code, pid, v, l), _code(code), engine.clamp_int(c, -1, 10**9, -1))
+def state_route(code: str = "", pid: str = "", v: int = 0, l: int = -1, c: int = -1, em: int = -1) -> dict:  # noqa: E741
+    cl = engine.clamp_int
+    return _feeds(state(code, pid, v, l), _code(code), cl(c, -1, 10**9, -1), cl(em, -1, 10**9, -1))
 
 
 def state(code: str = "", pid: str = "", v: int = 0, l: int = -1) -> dict:  # noqa: E741
@@ -354,8 +368,9 @@ def _load_ticked(code: str):
 
 
 @app.get("/api/watch")
-def watch_route(code: str = "", v: int = 0, l: int = -1, w: str = "", c: int = -1) -> dict:  # noqa: E741
-    return _feeds(watch(code, v, l, w), _code(code), engine.clamp_int(c, -1, 10**9, -1))
+def watch_route(code: str = "", v: int = 0, l: int = -1, w: str = "", c: int = -1, em: int = -1) -> dict:  # noqa: E741
+    cl = engine.clamp_int
+    return _feeds(watch(code, v, l, w), _code(code), cl(c, -1, 10**9, -1), cl(em, -1, 10**9, -1))
 
 
 def watch(code: str = "", v: int = 0, l: int = -1, w: str = "") -> dict:  # noqa: E741
@@ -404,6 +419,24 @@ async def chat(request: Request) -> dict:
     except Exception:  # noqa: BLE001
         name = _login_name(request)
     i = await run_in_threadpool(store.feed_append, code, "chat", {"name": (name or "관전자")[:12], "text": text})
+    return {"ok": True, "i": i}
+
+
+@app.post("/api/emote")
+async def emote(request: Request) -> dict:
+    """선수 감정표현 {code, pid, e: 0~9}. 2초에 한 번. 상대와 관전자에게 말풍선으로 보인다."""
+    body = await _body(request)
+    code = _code(body.get("code"))
+    e = body.get("e")
+    if not isinstance(e, int) or isinstance(e, bool) or not (0 <= e < len(EMOTES)):  # 범위 밖은 잘라 쓰지 않고 거절
+        raise Fail("없는 감정표현이에요.")
+    room = await run_in_threadpool(store.load, code)
+    seat = room.seat_of(body.get("pid")) if room is not None else None
+    if seat is None:
+        raise Fail("이 방의 선수만 쓸 수 있어요.")
+    if not await run_in_threadpool(store.rate_ok, "emote", code, str(body.get("pid")), 2):
+        raise Fail("감정표현은 2초에 한 번 쓸 수 있어요.", 429)
+    i = await run_in_threadpool(store.feed_append, code, "emote", {"seat": seat, "e": e, "ts": time.time()}, 30)
     return {"ok": True, "i": i}
 
 

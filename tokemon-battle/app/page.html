@@ -87,6 +87,18 @@ input{border:2px solid var(--line);background:var(--panel);border-radius:10px;pa
 .rooms{display:grid;gap:8px;margin-top:8px}
 .rec{display:flex;gap:18px;flex-wrap:wrap;align-items:baseline}
 .grid > #detail{grid-column:1 / -1}
+.emotes{display:flex;flex-wrap:wrap;gap:4px;margin-top:12px}
+.emotes button{font-size:20px;line-height:1;padding:6px 8px;border-width:1.5px;border-radius:10px}
+.bubble{position:absolute;z-index:6;transform:translate(-50%,-100%);background:var(--panel);border:2px solid var(--line);border-radius:16px;
+  font-size:34px;line-height:1;padding:6px 10px;box-shadow:3px 3px 0 var(--line);pointer-events:none;animation:pop .25s ease-out}
+.bubble::after{content:"";position:absolute;left:50%;bottom:-9px;width:12px;height:12px;background:var(--panel);border:2px solid var(--line);
+  border-top:none;border-left:none;transform:translateX(-50%) rotate(45deg)}
+.bubble.out{opacity:0;transition:opacity .4s}
+.etoast{position:fixed;left:50%;top:48px;transform:translateX(-50%);z-index:30;background:var(--panel);border:2px solid var(--line);border-radius:14px;
+  padding:6px 14px;font-weight:700;box-shadow:3px 3px 0 var(--line);animation:pop .25s ease-out}
+.etoast span{font-size:26px;vertical-align:-4px;margin-left:6px}
+@keyframes pop{from{transform:translate(-50%,-80%) scale(.6);opacity:0}}
+@media (prefers-reduced-motion:reduce){.bubble,.etoast{animation:none}}
 .chat{border:2px solid var(--line);border-radius:14px;background:var(--panel);margin-top:14px;display:flex;flex-direction:column}
 .chat .msgs{height:200px;overflow:auto;padding:8px 12px;font-size:14px}
 .chat .msgs div{padding:1px 0;overflow-wrap:anywhere}
@@ -288,6 +300,7 @@ const chip = t => `<span class="chip" style="--c:${(TYPE[t]||[])[1]||'#777'}">${
 
 let watching = false, openBattles = [], watchers = 0, lastPing = 0;
 let chatMsgs = [], lastChat = 0, chatOpen = false;  // 관전 채팅
+let lastEmote = 0, emoteCool = false;  // 선수 감정표현
 const wid = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('');  // 관전 인원 세기용
 let myId = '', prof = null, h2hText = '', endShown = false, endText = '';
 let me = {mons: [], teamMax: 6}, picks = [], selPicks = [], trainer = '', codeIn = '', code = null, pid = null, st = null, timer = null, busy = false;
@@ -1048,7 +1061,7 @@ async function enter(asHost, joinCode){
 /* ---------- 대전: 상태 받기 ---------- */
 function startPolling(){
   st = null; lastLog = -1; queue = []; playing = false; built = false; sawLobby = false; selPicks = []; h2hText = ''; endShown = false; endText = ''; h2hStartId = null;
-  chatMsgs = []; lastChat = 0;
+  chatMsgs = []; lastChat = 0; lastEmote = 0;
   clearInterval(timer);
   timer = setInterval(poll, 700);
   poll();
@@ -1097,12 +1110,13 @@ async function poll(){
     if(watching){
       const ping = Date.now() - lastPing > 5000;  // 관전 인원 신호는 5초에 한 번만
       if(ping) lastPing = Date.now();
-      url = `/api/watch?code=${encodeURIComponent(code)}&v=${st ? st.v : 0}&l=${lastLog}&c=${lastChat}${ping ? '&w=' + wid : ''}`;
-    }else url = `/api/state?code=${encodeURIComponent(code)}&pid=${encodeURIComponent(pid)}&v=${st ? st.v : 0}&l=${lastLog}&c=${lastChat}`;
+      url = `/api/watch?code=${encodeURIComponent(code)}&v=${st ? st.v : 0}&l=${lastLog}&c=${lastChat}&em=${lastEmote}${ping ? '&w=' + wid : ''}`;
+    }else url = `/api/state?code=${encodeURIComponent(code)}&pid=${encodeURIComponent(pid)}&v=${st ? st.v : 0}&l=${lastLog}&c=${lastChat}&em=${lastEmote}`;
     const r = await call(url);
     if(r.gone){ leave(watching ? '대전이 끝나 방이 닫혔어요.' : '방이 비워졌어요. 다시 방을 만들거나 들어가 주세요.'); return; }
     if(r.watchers !== undefined && r.watchers !== watchers){ watchers = r.watchers; showWatchers(); }
     if(r.chat && r.chat.length){ for(const m of r.chat) if(m.i > lastChat){ chatMsgs.push(m); lastChat = m.i; } chatMsgs = chatMsgs.slice(-100); renderChat(); }
+    if(r.emotes) for(const x of r.emotes) if(x.i > lastEmote){ lastEmote = x.i; showEmote(x.seat, x.e); }
     if(r.same){ setLeft(r.left); return; }
     st = r; setLeft(r.left);
     for(const e of r.log) if(e.i > lastLog){ lastLog = e.i; queue.push(e); }
@@ -1155,6 +1169,44 @@ function renderLobby(){
       : `<h2><i class="spin"></i>상대와 연결됐어요. 대전을 준비하는 중</h2>`}
     </div><p id="err" class="err" role="alert"></p>`;
   document.getElementById('quit').onclick = quit;
+}
+
+/* ---------- 선수 감정표현 (10개, 2초에 한 번) ---------- */
+const EMOTE_NAMES = ['좋아요', '별로예요', '웃겨요', '슬퍼요', '놀라워요', '화나요', '고민돼요', '여유로워요', '불타올라요', '박수'];
+function emoteBarHTML(){
+  if(watching || !pid || !GAME || !GAME.emotes) return '';
+  return `<div class="emotes" role="group" aria-label="감정표현">${GAME.emotes.map((e, i) =>
+    `<button data-emo="${i}" title="${EMOTE_NAMES[i] || ''}" aria-label="${EMOTE_NAMES[i] || e}" ${emoteCool ? 'disabled' : ''}>${e}</button>`).join('')}</div>`;
+}
+function bindEmotes(){
+  app.querySelectorAll('[data-emo]').forEach(b => b.onclick = () => sendEmote(+b.dataset.emo));
+}
+async function sendEmote(i){
+  if(emoteCool) return;
+  emoteCool = true;
+  const set = d => app.querySelectorAll('[data-emo]').forEach(b => b.disabled = d);
+  set(true);
+  setTimeout(() => { emoteCool = false; set(false); }, 2000);
+  try{ await call('/api/emote', {code, pid, e: i}); poll(); }catch(e){ setErr(e.message); }
+}
+function showEmote(seat, e){
+  const em = (GAME && GAME.emotes || [])[e]; if(!em || !st) return;
+  const field = document.getElementById('field');
+  if(field && built){  // 대전 화면: 그 선수 포켓몬 위 말풍선
+    const side = sideOf(seat), p = pos(side);
+    const b = document.createElement('div');
+    b.className = 'bubble'; b.textContent = em; b.setAttribute('role', 'img'); b.setAttribute('aria-label', (st.names || [])[seat] + ' ' + (EMOTE_NAMES[e] || ''));
+    // 말풍선 아래 끝이 포켓몬 머리 위. 전투 화면 밖으로 잘리지 않게 위·옆을 안쪽으로 당긴다
+    const fw = field.clientWidth;
+    b.style.left = Math.max(40, Math.min(fw - 40, p.x)) + 'px'; b.style.top = Math.max(60, p.y - p.h / 2) + 'px';
+    field.appendChild(b);
+    setTimeout(() => b.classList.add('out'), 2600); setTimeout(() => b.remove(), 3100);
+    return;
+  }
+  const t = document.createElement('div');  // 팀 공개 화면: 위쪽 알림
+  t.className = 'etoast'; t.innerHTML = `${esc((st.names || [])[seat] || '')}<span>${em}</span>`;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 3000);
 }
 
 /* ---------- 관전 채팅: 관전자는 쓰고, 선수는 접어 둔 상자로 읽기만 ---------- */
@@ -1234,9 +1286,9 @@ function renderSelect(){
   app.innerHTML = `<div class="bar"><span><span class="t">${watching ? '관전 · ' : ''}${st.practice ? (st.practice.kind === 'training' ? '트레이닝 · ' : '연습 · ') : ''}팀 공개</span><span class="h2h">${esc((st.names || []).join(' vs '))}</span><span class="h2h" id="watchers"></span></span>
       <button id="quit">${watching ? '관전 그만하기' : st.practice ? '나가기' : '나가기 (기권패)'}</button></div>
     <div class="timer" id="timer"><div class="tbar"><i></i></div><span></span></div>
-    ${body}<p id="err" class="err" role="alert"></p>${chatHTML()}`;
+    ${body}${emoteBarHTML()}<p id="err" class="err" role="alert"></p>${chatHTML()}`;
   document.getElementById('quit').onclick = quit;
-  showWatchers(); updateTimer(); bindChat(draft);
+  showWatchers(); updateTimer(); bindChat(draft); bindEmotes();
   if(watching) return;
   app.querySelectorAll('.pv button[data-p]').forEach(b => b.onclick = () => {
     const i = +b.dataset.p, at = selPicks.indexOf(i);
@@ -1276,10 +1328,10 @@ function buildBattle(){
       ${plate('you')}
       <div class="flash" id="flash"></div><div class="fx" id="fx"></div>
     </div>
-    <div class="cols"><div><div id="ctl"></div><p id="err" class="err" role="alert"></p>${chatHTML()}</div>
+    <div class="cols"><div><div id="ctl"></div>${emoteBarHTML()}<p id="err" class="err" role="alert"></p>${chatHTML()}</div>
       <div class="log" id="log" aria-live="polite"></div></div>`;
   document.getElementById('quit').onclick = quit;
-  showWatchers(); bindChat();
+  showWatchers(); bindChat(); bindEmotes();
 }
 function hpClass(p){ return p <= 20 ? 'low' : p <= 50 ? 'mid' : ''; }
 function stageText(s){
