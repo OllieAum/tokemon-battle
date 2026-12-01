@@ -255,11 +255,13 @@ def clamp_int(v, lo, hi, default):
         return default
 
 
-def calc_stats(base, ivs, level, nature):
+def calc_stats(base, ivs, level, nature, evs=None):
+    """능력치 = (2×종족값 + 개체값 + 노력값/4) × 레벨/100 + 보정 (성격 1.1/0.9)"""
     up, down = NATURES.get(nature, (None, None))
+    evs = evs or {}
     out = {}
     for k in STATS:
-        core = (2 * base[k] + ivs[k]) * level // 100
+        core = (2 * base[k] + ivs[k] + evs.get(k, 0) // 4) * level // 100
         if k == "hp":
             out[k] = core + level + 10
         else:
@@ -319,7 +321,9 @@ def build_mon(raw, store):
         slug = str(mv.get("slug", ""))
         if SLUG_RE.match(slug):
             moves.append({"slug": slug, "name": str(mv.get("name") or slug)[:24], "pp": 0, "maxpp": 0})
-    stats = calc_stats(base, ivs, level, str(raw.get("nature", "")))
+    # 노력값은 서버가 저장된 값으로 채워 넣는다 (화면에서 보낸 값은 main 에서 덮어씀)
+    evs = {k: clamp_int((raw.get("evs") or {}).get(k), 0, 252, 0) for k in STATS}
+    stats = calc_stats(base, ivs, level, str(raw.get("nature", "")), evs)
     m = {
         "name": str(raw.get("name") or "???")[:24],
         "id": clamp_int(raw.get("id"), 0, 99999, 0),
@@ -338,6 +342,10 @@ def build_mon(raw, store):
         "front": sprite(raw.get("frontData")),
         "back": sprite(raw.get("backData")),
         "faintLogged": False,
+        "evs": evs,
+        "key": str(raw.get("key") or "")[:64],  # 노력값을 저장할 때 쓰는 포켓몬 고유 id (PokeTokenBar 도감 id)
+        "ey": {k: clamp_int(v, 0, 3, 0) for k, v in (raw.get("ey") or {}).items() if k in STATS},  # 쓰러뜨리면 주는 노력값
+        "went": False,  # 대전에 한 번이라도 나갔는지 (트레이닝 노력값은 나간 포켓몬만)
     }
     fresh_volatile(m)
     return m
@@ -531,6 +539,7 @@ class Room:
             if missing:
                 self.say("기술 %d개의 데이터를 찾지 못해 위력 60 노말 기술로 처리합니다." % missing, "warn")
             for s in (0, 1):
+                self.act(s)["went"] = True
                 self.say("%s 나왔다!" % josa(self.nm(s), "이", "가"), fx={"k": "in", "s": s})
             self._arm()
             self.v += 1
@@ -642,6 +651,7 @@ class Room:
         fresh_volatile(old)
         p["active"] = idx
         fresh_volatile(p["team"][idx])
+        p["team"][idx]["went"] = True
         self.say("%s 나왔다!" % josa(self.nm(seat), "이", "가"), fx={"k": "in", "s": seat})
 
     def _speed(self, seat):
