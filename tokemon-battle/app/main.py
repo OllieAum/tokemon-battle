@@ -245,7 +245,8 @@ async def join(request: Request) -> dict:
     body = await _body(request)
     code = _code(body.get("code"))
     uid, name = _uid(request), (str(body.get("name") or "").strip() or _login_name(request))[:12]
-    pid = await run_in_threadpool(_mutate, code, lambda room: room.join(name, body.get("team"), uid))
+    boost = practice.boost_types(await run_in_threadpool(_badges_safe, uid))
+    pid = await run_in_threadpool(_mutate, code, lambda room: room.join(name, body.get("team"), uid, boost))
     try:
         await run_in_threadpool(records.set_name, uid, name)
     except Exception as e:  # noqa: BLE001
@@ -358,12 +359,18 @@ def gyms(request: Request) -> dict:
                 "gym": g["gym"],
                 "typeText": g["typeText"],
                 "badge": g["badge"],
+                "types": g.get("types", []),
                 "earned": earned.get(g["no"]),
                 "unlocked": practice.unlocked(g["no"], set(earned)),
                 "roster": [{"id": m["id"], "name": m["name"], "types": m["types"]} for m in g["roster"]],
             }
         )
-    return {"gyms": out, "level": practice.PRACTICE_LEVEL}
+    return {
+        "gyms": out,
+        "level": practice.PRACTICE_LEVEL,
+        "boost": practice.boost_types(set(earned)),
+        "boostRate": engine.BADGE_BOOST,
+    }
 
 
 @app.post("/api/practice")
@@ -375,11 +382,12 @@ async def start_practice(request: Request) -> dict:
     if not g:
         raise Fail("없는 체육관이에요.")
     uid = _uid(request)
-    if not practice.unlocked(no, set(await run_in_threadpool(_badges_safe, uid))):
+    earned = set(await run_in_threadpool(_badges_safe, uid))
+    if not practice.unlocked(no, earned):
         raise Fail("앞 체육관의 뱃지를 먼저 얻어야 도전할 수 있어요.")
     name = (str(body.get("name") or "").strip() or _login_name(request))[:12]
     team = practice.at_practice_level(body.get("team") if isinstance(body.get("team"), list) else [])
-    return await run_in_threadpool(_create_practice, g, name, team, uid)
+    return await run_in_threadpool(_create_practice, g, name, team, uid, practice.boost_types(earned))
 
 
 def _badges_safe(uid: str) -> dict:
@@ -389,7 +397,7 @@ def _badges_safe(uid: str) -> dict:
         return {}
 
 
-def _create_practice(g: dict, name: str, team: list, uid: str) -> dict:
+def _create_practice(g: dict, name: str, team: list, uid: str, boost: list) -> dict:
     for _ in range(20):
         code = "".join(secrets.choice(CODE_CHARS) for _ in range(4))
         if store.reserve(code):
@@ -401,7 +409,7 @@ def _create_practice(g: dict, name: str, team: list, uid: str) -> dict:
         room.practice, room.practice_smart, room.practice_hello = g["no"], g["smart"], g["hello"]
         room.practice_badge, room.practice_lose = g["badge"], g["lose"]
         try:
-            pid = room.join(name, team, uid)
+            pid = room.join(name, team, uid, boost)
             room.join(g["leader"], practice.bot_team(g), "")
             practice.bot_step(room)  # 관장은 팀 공개에서 바로 고른다
         except ValueError as e:

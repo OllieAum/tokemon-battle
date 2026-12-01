@@ -26,6 +26,15 @@ def gym(no):
     return None
 
 
+def boost_types(earned) -> list[str]:
+    """얻은 뱃지로 위력이 오르는 타입들"""
+    out = set()
+    for g in GYMS:
+        if g["no"] in earned:
+            out.update(g.get("types", []))
+    return sorted(out)
+
+
 def unlocked(no, earned: set[int]) -> bool:
     """1번은 처음부터, 그다음은 바로 앞 체육관 뱃지가 있어야 도전할 수 있다."""
     return no == 1 or (no - 1) in earned

@@ -42,6 +42,8 @@ GYMS = [
   [("dragonite", ["dragon-claw", "extreme-speed", "fire-punch", "dragon-dance"]), ("garchomp", ["dragon-claw", "earthquake", "stone-edge", "swords-dance"]),
    ("salamence", ["dragon-claw", "flamethrower", "aerial-ace", "dragon-dance"]), ("flygon", ["dragon-claw", "earthquake", "u-turn", "fire-punch"])]),
 ]
+# 뱃지를 얻으면 위력이 오르는 타입 (체육관 타입)
+BOOST = {1: ["grass"], 2: ["water"], 3: ["fire"], 4: ["electric"], 5: ["rock", "ground"], 6: ["psychic", "ghost"], 7: ["steel"], 8: ["dragon"]}
 out_gyms, problems = [], []
 for no, (leader, gym, tdesc, badge, iv, smart, hello, lose, team) in enumerate(GYMS, 1):
     roster = []
@@ -54,7 +56,7 @@ for no, (leader, gym, tdesc, badge, iv, smart, hello, lose, team) in enumerate(G
             if slug not in MOVES: problems.append(f"{ident}: move {slug} not in moves.json"); continue
             mv_out.append({"slug": slug, "name": ko_move.get(move_id.get(slug, ""), slug)})
         roster.append({"id": int(pid), "species": ident, "name": ko_species.get(sid, ident), "types": ptypes[pid], "baseStats": stats[pid], "moves": mv_out})
-    out_gyms.append({"no": no, "leader": leader, "gym": gym, "typeText": tdesc, "badge": badge, "iv": iv, "smart": smart, "hello": hello, "lose": lose, "roster": roster})
+    out_gyms.append({"no": no, "leader": leader, "gym": gym, "typeText": tdesc, "types": BOOST[no], "badge": badge, "iv": iv, "smart": smart, "hello": hello, "lose": lose, "roster": roster})
 json.dump(out_gyms, open(out, "w"), ensure_ascii=False, indent=1)
 print("problems:", problems)
 for g in out_gyms: print(g["no"], g["leader"], g["badge"], [(m["name"], sum(m["baseStats"].values()), "/".join(x["name"] for x in m["moves"])) for m in g["roster"]])

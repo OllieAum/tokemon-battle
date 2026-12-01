@@ -151,6 +151,7 @@ input{border:2px solid var(--line);background:var(--panel);border-radius:10px;pa
 .mv2 .t{display:flex;justify-content:space-between;gap:8px;font-weight:700}
 .mv2 small{display:block;color:var(--soft);font-size:12px}
 .mv2 .mfx{font-size:13px;margin-top:2px}
+.bboost{font-size:11px;font-weight:800;border:1.5px solid #c99400;color:#c99400;border-radius:6px;padding:0 5px;margin-left:4px}
 .stab{font-size:11px;font-weight:800;border:1.5px solid var(--accent);color:var(--accent);border-radius:6px;padding:0 5px;margin-left:4px}
 .ivt{width:100%;border-collapse:collapse;font-size:13px}
 .ivt td,.ivt th{padding:3px 4px;border-bottom:1.5px solid var(--hair);font-variant-numeric:tabular-nums}
@@ -655,7 +656,7 @@ function detailHTML(){
     const info = d ? [CLS[d.cls] || d.cls, d.power ? `위력 ${d.power}` : '위력 -', d.acc ? `명중 ${d.acc}` : '반드시 명중', `PP ${d.pp}`].join(' · ') : '';
     const fx = moveEffects(d);
     return `<div class="mv2" style="--c:${(TYPE[t] || [])[1] || '#777'}">
-      <div class="t"><span>${esc(mv.name)}${stab ? '<span class="stab" title="자기 타입 기술이라 위력 1.5배">자속</span>' : ''}</span>${chip(t)}</div>
+      <div class="t"><span>${esc(mv.name)}${stab ? '<span class="stab" title="자기 타입 기술이라 위력 1.5배">자속</span>' : ''}${d && d.cls !== 'status' && myBoost().includes(t) ? `<span class="bboost" title="뱃지로 위력 ${boostRate()}배">뱃지 ×${boostRate()}</span>` : ''}</span>${chip(t)}</div>
       ${info ? `<small>${info}</small>` : ''}${fx.length ? `<div class="mfx">${esc(fx.join(' · '))}</div>` : ''}</div>`;
   }).join('') || '<p class="sub" style="margin:0">기술이 없어요. 대전에 나갈 수 없어요.</p>';
   const {stats, up, down} = calcStats(m);
@@ -782,6 +783,7 @@ function renderSetup(){
     body = `<div class="block">${stripHTML()}</div>
     <div class="block"><h2>체육관</h2>
       <p class="sub">AI 관장과 겨뤄 이기면 뱃지를 얻어요. 앞 체육관 뱃지가 있어야 다음 체육관이 열려요. 양쪽 모두 Lv.${(gymsData && gymsData.level) || 50}로 맞춰 싸우고, 제한 시간이 없고, 전적·레이팅에는 남지 않아요.</p>
+      <div id="boostline">${boostLine()}</div>
       <div id="gyms">${gymsHTML()}</div></div>`;
   }else if(tab === 'record'){
     body = `<div class="block box" id="profile">${profileHTML()}</div>`;
@@ -905,9 +907,17 @@ let gymsData = null;
 async function loadGyms(){
   try{ gymsData = await call('/api/gyms'); }catch(e){ gymsData = {error: e.message}; }
   const el = document.getElementById('gyms'); if(el){ el.innerHTML = gymsHTML(); bindGyms(); }
+  const bl = document.getElementById('boostline'); if(bl) bl.innerHTML = boostLine();
+  const dt = document.getElementById('detail'); if(dt && tab === 'mons'){ dt.innerHTML = detailHTML(); bindCards(); }  // 상세 창의 뱃지 표시
   const pb = document.getElementById('profile'); if(pb) pb.innerHTML = profileHTML();
   const tb = app.querySelector('.tabs [data-tab="practice"]');  // 탭의 뱃지 수
   if(tb && prof && prof.badges) tb.innerHTML = `연습 모드 <span class="cnt">${prof.badges.length}/${prof.gymCount || 8}</span>`;
+}
+const boostRate = () => (gymsData && gymsData.boostRate) || 1.1;
+const myBoost = () => (gymsData && gymsData.boost) || [];
+function boostLine(){
+  const b = myBoost();
+  return `<p class="sub">${b.length ? `지금 강해진 타입: ${b.map(chip).join(' ')} 기술 위력 ×${boostRate()} (일반 대전에도 적용)` : '뱃지를 얻으면 그 체육관 타입 기술 위력이 ×' + boostRate() + '가 돼요. 일반 대전에도 적용돼요.'}</p>`;
 }
 const gymColor = g => ((TYPE[((g.roster || [])[0] || {types: ['normal']}).types[0]] || [])[1]) || '#777';
 function gymsHTML(){
@@ -917,6 +927,7 @@ function gymsHTML(){
       <div class="top"><span class="badge ${g.earned ? '' : 'off'}" style="--c:${gymColor(g)}" title="${esc(g.badge)}">${g.no}</span>
         <div><div class="ld">${esc(g.gym)}</div><div class="sub" style="margin:0">관장 ${esc(g.leader)} · ${esc(g.typeText)}</div></div></div>
       <div class="mons">${g.roster.map(m => esc(m.name)).join(' · ')}</div>
+      <div class="sub" style="margin:0">보상: ${(g.types || []).map(chip).join(' ')} 기술 위력 ×${boostRate()}</div>
       ${g.earned ? `<div class="sub" style="margin:0">${esc(g.badge)} 획득 · ${esc(String(g.earned).slice(0, 10))}</div><button data-gym="${g.no}">다시 도전</button>`
         : g.unlocked ? `<button class="primary" data-gym="${g.no}">도전하기 · ${esc(g.badge)}</button>`
         : `<div class="sub" style="margin:0">앞 체육관 뱃지가 있어야 열려요</div>`}
@@ -1248,7 +1259,7 @@ function renderControls(waiting){
   const moves = noPP
     ? `<button class="mv" data-m="-1" ${canMove ? '' : 'disabled'}>발버둥<small>쓸 수 있는 기술이 없어요</small></button>`
     : mine.moves.map((m, i) => `<button class="mv" data-m="${i}" style="--c:${(TYPE[m.type]||[])[1]||'#777'}" ${canMove && m.pp > 0 ? '' : 'disabled'}>
-        ${esc(m.name)}<small>${esc((TYPE[m.type]||[m.type])[0])} ${CLS[m.cls]||''} ${m.power ? '위력 ' + m.power : ''} PP ${m.pp}/${m.maxpp}</small></button>`).join('');
+        ${esc(m.name)}${m.boost ? `<span class="bboost" title="뱃지로 위력 ${boostRate()}배">뱃지 ×${boostRate()}</span>` : ''}<small>${esc((TYPE[m.type]||[m.type])[0])} ${CLS[m.cls]||''} ${m.power ? '위력 ' + m.power : ''} PP ${m.pp}/${m.maxpp}</small></button>`).join('');
   const bench = you.team.map((m, i) => {
     if(i === you.active) return '';
     const p = Math.ceil(m.hp * 100 / m.maxhp);

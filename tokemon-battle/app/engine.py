@@ -23,6 +23,7 @@ BRING_MIN = 3  # 데려가야 하는 최소 마릿수 (6마리가 안 되는 사
 BATTLE_SIZE = 3  # 팀 공개 후 실제로 싸우는 마릿수
 TURN_SECONDS = 20.0  # 한 번 고르는 데 주는 시간
 SELECT_SECONDS = 60.0  # 팀 공개 후 3마리를 고르는 시간
+BADGE_BOOST = 1.1  # 체육관 뱃지 타입 기술의 위력 배율 (뱃지 하나당 그 타입)
 MOVE_API = "https://pokeapi.co/api/v2/move/"
 
 STATS = ["hp", "atk", "def", "spa", "spd", "spe"]
@@ -446,13 +447,16 @@ class Room:
         return p["team"][p["active"]]
 
     # -- 입장 --
-    def join(self, name, team, uid=""):
+    def join(self, name, team, uid="", boost=()):
+        """boost: 뱃지로 강해진 타입. 서버가 저장된 뱃지로 계산해 넘긴다 (화면에서 보낸 값은 쓰지 않음)."""
         with self.lock:
             if self.phase != "waiting" or len(self.players) >= 2:
                 raise ValueError("이미 대전 중인 방이에요. 끝난 뒤 '방 비우기'를 눌러 주세요.")
             if not isinstance(team, list) or not (BRING_MIN <= len(team) <= TEAM_MAX):
                 raise ValueError("포켓몬을 %d~%d마리 데려와 주세요." % (BRING_MIN, TEAM_MAX))
             mons = [build_mon(r, self.store_sprite) for r in team if isinstance(r, dict)]
+            for m in mons:
+                m["boost"] = sorted(set(boost))
             if not mons or any(not m["moves"] for m in mons):
                 raise ValueError("기술이 없는 포켓몬은 출전할 수 없어요.")
             name = (str(name or "").strip() or "트레이너")[:12]
@@ -762,6 +766,8 @@ class Room:
         dmg = ((2 * u["level"] / 5 + 2) * power * atk / max(1, dfn)) / 50 + 2
         if mtype and mtype in F(u, "types"):
             dmg *= 1.5
+        if mtype and mtype in u.get("boost", ()):
+            dmg *= BADGE_BOOST
         dmg *= eff * (1.5 if crit else 1) * random.uniform(0.85, 1.0)
         if u["status"] == "brn" and cls == "physical":
             dmg *= 0.5
@@ -1159,6 +1165,7 @@ class Room:
                             cls=move_data(mv["slug"])["cls"],
                             power=move_data(mv["slug"])["power"],
                             acc=move_data(mv["slug"])["acc"],
+                            boost=move_data(mv["slug"])["type"] in m.get("boost", ()),
                         )
                         for mv in F(m, "moves")
                     ],
