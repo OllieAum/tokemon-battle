@@ -15,8 +15,73 @@ from pathlib import Path
 from . import engine
 
 GYMS = json.loads((Path(__file__).parent / "gyms.json").read_text(encoding="utf-8"))
+SPECIES = json.loads((Path(__file__).parent / "species.json").read_text(encoding="utf-8"))  # tools/gen_species.py
 PRACTICE_LEVEL = 50
 BOT_SEAT = 1
+
+# 트레이닝: 무작위 타입 야생 포켓몬과 싸우고, 이기면 나간 포켓몬이 노력값을 얻는다
+TRAINING = "T"  # room.practice 값 (체육관은 번호)
+TRAINING_ROSTER = 4
+TRAINING_SMART = 0.6
+EV_MULT = 4  # 원래 노력값(1~3)은 너무 작아 4배로 준다
+TYPE_KO = {
+    "normal": "노말",
+    "fire": "불꽃",
+    "water": "물",
+    "electric": "전기",
+    "grass": "풀",
+    "ice": "얼음",
+    "fighting": "격투",
+    "poison": "독",
+    "ground": "땅",
+    "flying": "비행",
+    "psychic": "에스퍼",
+    "bug": "벌레",
+    "rock": "바위",
+    "ghost": "고스트",
+    "dragon": "드래곤",
+    "dark": "악",
+    "steel": "강철",
+    "fairy": "페어리",
+}
+BY_TYPE: dict[str, list] = {}
+for _m in SPECIES:
+    for _t in _m["types"]:
+        BY_TYPE.setdefault(_t, []).append(_m)
+
+
+def training_team(rng=random):
+    """무작위 타입 하나를 골라 그 타입 야생 포켓몬 4마리 (Lv.50, 개체값·성격 무작위)."""
+    t = rng.choice(sorted(k for k, v in BY_TYPE.items() if len(v) >= TRAINING_ROSTER))
+    picks = rng.sample(BY_TYPE[t], TRAINING_ROSTER)
+    natures = ["hardy", *engine.NATURES]
+    team = [
+        {
+            "name": m["name"],
+            "id": m["id"],
+            "level": PRACTICE_LEVEL,
+            "nature": rng.choice(natures),
+            "ivs": {k: rng.randint(0, 31) for k in engine.STATS},
+            "baseStats": m["baseStats"],
+            "types": m["types"],
+            "moves": m["moves"],
+            "ey": m["ey"],
+            "ability": "",
+            "abilityName": "",
+        }
+        for m in picks
+    ]
+    return t, team
+
+
+def ev_gains(bot_team) -> dict[str, int]:
+    """쓰러뜨린 야생 포켓몬들이 주는 노력값 합 × EV_MULT"""
+    out: dict[str, int] = {}
+    for m in bot_team:
+        if m["hp"] <= 0:
+            for k, v in (m.get("ey") or {}).items():
+                out[k] = out.get(k, 0) + v * EV_MULT
+    return out
 
 
 def gym(no):

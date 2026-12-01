@@ -344,7 +344,9 @@ def build_mon(raw, store):
         "faintLogged": False,
         "evs": evs,
         "key": str(raw.get("key") or "")[:64],  # 노력값을 저장할 때 쓰는 포켓몬 고유 id (PokeTokenBar 도감 id)
-        "ey": {k: clamp_int(v, 0, 3, 0) for k, v in (raw.get("ey") or {}).items() if k in STATS},  # 쓰러뜨리면 주는 노력값
+        "ey": {
+            k: clamp_int(v, 0, 3, 0) for k, v in (raw.get("ey") or {}).items() if k in STATS
+        },  # 쓰러뜨리면 주는 노력값
         "went": False,  # 대전에 한 번이라도 나갔는지 (트레이닝 노력값은 나간 포켓몬만)
     }
     fresh_volatile(m)
