@@ -86,6 +86,17 @@ input{border:2px solid var(--line);background:var(--panel);border-radius:10px;pa
 .code{font-weight:800;font-size:34px;letter-spacing:.18em;font-family:ui-monospace,Menlo,monospace}
 .inrow input.codein{text-transform:uppercase;letter-spacing:.15em;font-weight:800}
 .rooms{display:grid;gap:8px;margin-top:8px}
+.rec{display:flex;gap:18px;flex-wrap:wrap;align-items:baseline}
+.rec .big{font-size:26px;font-weight:800}
+.rec .who{color:var(--soft);font-size:13px}
+.recs{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:12px}
+.tbl{width:100%;border-collapse:collapse;font-size:14px}
+.tbl th{text-align:left;color:var(--soft);font-weight:700;border-bottom:2px solid var(--line);padding:4px 6px}
+.tbl td{border-bottom:1.5px solid var(--hair);padding:5px 6px;font-variant-numeric:tabular-nums}
+.tbl td.n,.tbl th.n{text-align:right}
+.tbl tr.me td{font-weight:800}
+.h2h{font-weight:700;color:var(--soft);font-size:14px;margin-left:10px}
+@media (max-width:700px){.recs{grid-template-columns:1fr}}
 .room{display:flex;align-items:center;gap:10px;justify-content:space-between;border:2px solid var(--hair);border-radius:12px;padding:8px 12px;background:var(--panel)}
 .room b{font-family:ui-monospace,Menlo,monospace;letter-spacing:.1em}
 
@@ -173,6 +184,7 @@ const rarityTag = m => (m.rarity ? `<span class="rar r-${esc(m.rarity)}">${esc(R
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const chip = t => `<span class="chip" style="--c:${(TYPE[t]||[])[1]||'#777'}">${esc((TYPE[t]||[t])[0])}</span>`;
 
+let myId = '', prof = null, h2hText = '', endShown = false;
 let me = {mons: [], teamMax: 6}, size = 3, picks = [], trainer = '', codeIn = '', code = null, pid = null, st = null, timer = null, busy = false;
 let lastLog = -1, queue = [], playing = false, built = false, entering = false, sawLobby = false;
 let files = null, folderName = '', openRooms = [], roomsTimer = null;
@@ -381,6 +393,39 @@ function whenText(t){
   return `${d.getMonth() + 1}월 ${d.getDate()}일 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+/* ---------- 전적 ---------- */
+const wld = r => `${r.w}승 ${r.l}패${r.d ? ` ${r.d}무` : ''}`;
+function profileHTML(){
+  if(!prof) return `<h2>내 전적</h2><p class="sub">불러오는 중…</p>`;
+  if(prof.error) return `<h2>내 전적</h2><p class="sub">${esc(prof.error)}</p>`;
+  const r = prof.record, games = r.w + r.l + r.d;
+  const rivals = prof.rivals.length
+    ? `<table class="tbl"><thead><tr><th>상대</th><th class="n">대전</th><th class="n">상대전적</th></tr></thead><tbody>${
+        prof.rivals.map(x => `<tr><td>${esc(x.name)}</td><td class="n">${x.games}</td><td class="n">${wld(x)}</td></tr>`).join('')}</tbody></table>`
+    : `<p class="sub">아직 대전 기록이 없어요.</p>`;
+  const ranking = prof.ranking.length
+    ? `<table class="tbl"><thead><tr><th class="n">#</th><th>트레이너</th><th class="n">전적</th><th class="n">승률</th></tr></thead><tbody>${
+        prof.ranking.map(x => `<tr class="${x.me ? 'me' : ''}"><td class="n">${x.rank}</td><td>${esc(x.name)}</td><td class="n">${wld(x)}</td><td class="n">${x.rate}%</td></tr>`).join('')}</tbody></table>`
+    : `<p class="sub">아직 순위가 없어요.</p>`;
+  return `<div class="rec"><h2 style="margin:0">내 전적</h2><span class="big">${games ? wld(r) : '첫 대전 전'}</span>
+      ${games ? `<span>승률 ${Math.round(r.w * 100 / games)}%</span>` : ''}
+      <span class="who">아이디 ${esc(myId || '-')}</span></div>
+    <div class="recs"><div><h2>상대전적</h2>${rivals}</div><div><h2>순위</h2>${ranking}</div></div>`;
+}
+async function loadProfile(){
+  try{ prof = await call('/api/profile'); }catch(e){ prof = {error: e.message}; }
+  const el = document.getElementById('profile');
+  if(el) el.innerHTML = profileHTML();
+}
+async function loadH2H(){
+  if(!code || !pid) return;
+  try{
+    const r = await call(`/api/h2h?code=${encodeURIComponent(code)}&pid=${encodeURIComponent(pid)}`);
+    h2hText = r.ok ? `vs ${r.name} ${r.w + r.l + r.d ? wld(r) : '첫 대전'}` : (r.same ? '같은 계정끼리는 전적에 남지 않아요' : '');
+  }catch(e){ h2hText = ''; }
+  const el = document.getElementById('h2h'); if(el) el.textContent = h2hText;
+}
+
 /* ---------- 준비 화면 ---------- */
 async function refreshRooms(){
   if(pid || entering) return;
@@ -416,6 +461,7 @@ function renderSetup(){
   app.innerHTML = `
     <h1>토큰바 배틀</h1>
     <p class="sub">PokeTokenBar에서 모은 포켓몬으로 사내 동료와 턴제 대전을 합니다.</p>
+    <div class="block box" id="profile">${profileHTML()}</div>
     <div class="block">
       <h2>내 포켓몬 불러오기</h2>
       <div class="load">
@@ -434,7 +480,7 @@ function renderSetup(){
       </ol>`}
     </div>
     ${loaded ? `
-    <div class="block namerow"><label for="nm"><b>트레이너 이름</b></label><input id="nm" maxlength="12" value="${esc(trainer)}"></div>
+    <div class="block namerow"><label for="nm"><b>트레이너 이름</b></label><input id="nm" maxlength="12" value="${esc(trainer)}"><span class="sub" style="margin:0">순위와 상대전적에 이 이름으로 보여요.</span></div>
     <div class="block">
       <h2>몇 마리로 싸울까</h2>
       <div class="seg" role="group" aria-label="대전 마릿수">${Array.from({length: limit}, (_, k) =>
@@ -535,7 +581,7 @@ async function enter(asHost, joinCode){
 
 /* ---------- 대전: 상태 받기 ---------- */
 function startPolling(){
-  st = null; lastLog = -1; queue = []; playing = false; built = false; sawLobby = false;
+  st = null; lastLog = -1; queue = []; playing = false; built = false; sawLobby = false; h2hText = ''; endShown = false;
   clearInterval(timer);
   timer = setInterval(poll, 700);
   poll();
@@ -593,7 +639,8 @@ async function poll(){
 }
 function leave(msg){
   clearInterval(timer); pid = null; code = null; st = null; queue = []; built = false; playing = false; forget();
-  renderSetup(); setErr(msg || '');
+  h2hText = ''; endShown = false; prof = null;
+  renderSetup(); setErr(msg || ''); loadProfile();
 }
 async function send(kind, index){
   if(busy || playing) return; busy = true;
@@ -603,7 +650,7 @@ async function send(kind, index){
   busy = false;
 }
 async function quit(){
-  if(st && st.phase === 'battle' && !confirm('대전이 끝나지 않았어요. 방을 비우면 상대도 함께 나가게 됩니다. 나갈까요?')) return;
+  if(st && st.phase === 'battle' && !confirm('대전이 끝나지 않았어요. 지금 나가면 기권패로 기록되고 상대도 함께 나가게 됩니다. 나갈까요?')) return;
   try{ await call('/api/leave', {code, pid}); }catch(e){}
   leave('');
 }
@@ -626,12 +673,13 @@ const sideOf = seat => seat === st.seat ? 'you' : 'opp';
 const spr = side => document.getElementById('sp-' + side);
 function buildBattle(){
   built = true;
+  loadH2H();
   const plate = side => `<div class="plate ${side}" id="pl-${side}">
     <div class="who"><span data-f="name"></span><span data-f="lv"></span></div>
     <div class="hpbar"><i style="width:100%"></i></div>
     <div class="meta"><span data-f="hp"></span><span class="chips" data-f="types"></span></div>
     <div class="meta" data-f="stages"></div><div class="meta" data-f="extra"></div></div>`;
-  app.innerHTML = `<div class="bar"><span class="t" id="turn">토큰바 배틀</span><button id="quit">방 비우고 나가기</button></div>
+  app.innerHTML = `<div class="bar"><span><span class="t" id="turn">토큰바 배틀</span><span class="h2h" id="h2h">${esc(h2hText)}</span></span><button id="quit">방 비우고 나가기</button></div>
     <div class="field" id="field">
       ${plate('opp')}
       <div class="spot opp"><div class="spr" id="sp-opp" style="opacity:0"><img alt=""></div></div>
@@ -691,8 +739,12 @@ function renderControls(waiting){
   const s = st, you = s.you, mine = you.team[you.active];
   if(s.phase === 'ended' && !playing){
     const text = s.winner === 'you' ? '이겼다!' : s.winner === 'opp' ? '졌다…' : '무승부';
-    el.innerHTML = `<p class="result">${text}</p><button id="again" class="primary">방 비우고 다시 하기</button>`;
+    el.innerHTML = `<p class="result">${text}</p><p class="sub" id="h2h-end"></p><button id="again" class="primary">방 비우고 다시 하기</button>`;
     document.getElementById('again').onclick = quit;
+    if(!endShown){
+      endShown = true;
+      loadH2H().then(() => { const e2 = document.getElementById('h2h-end'); if(e2) e2.textContent = h2hText ? '상대전적 ' + h2hText : ''; });
+    }else{ const e2 = document.getElementById('h2h-end'); if(e2) e2.textContent = h2hText ? '상대전적 ' + h2hText : ''; }
     return;
   }
   const need = (playing || waiting) ? 'wait' : s.need;
@@ -1008,7 +1060,7 @@ async function pump(){
 
 /* ---------- 시작 ---------- */
 (async function init(){
-  try{ const info = await call('/api/me'); trainer = info.trainer || ''; me.teamMax = info.teamMax || 6; }
+  try{ const info = await call('/api/me'); trainer = info.trainer || ''; myId = info.id || ''; me.teamMax = info.teamMax || 6; }
   catch(e){ app.innerHTML = `<h1>토큰바 배틀</h1><p class="note">${esc(e.message)}</p>`; return; }
   roomsTimer = setInterval(() => { if(!pid && !document.hidden) refreshRooms(); }, 5000);
   let resume = null;
@@ -1022,6 +1074,7 @@ async function pump(){
   await restoreTeam().catch(() => {});
   renderSetup();
   refreshRooms();
+  loadProfile();
 })();
 </script>
 </body>

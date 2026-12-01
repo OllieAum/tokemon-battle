@@ -5,14 +5,16 @@
 
 Routes:
     GET  /               대전 화면
-    GET  /api/me         로그인한 사람 이름
+    GET  /api/me         로그인한 사람 (아이디 = 사내 로그인 이메일, 트레이너 이름)
+    GET  /api/profile    내 전적, 상대전적, 순위
+    GET  /api/h2h        지금 방 상대와의 상대전적 ?code=&pid=
     GET  /api/rooms      상대를 기다리는 방 목록
     POST /api/create     새 방 만들기 {size} -> {code}
     GET  /api/room       방 정보 ?code=
     POST /api/join       방에 들어가기 {code, name, team} -> {pid}
     GET  /api/state      대전 상태 ?code=&pid=&v=&l=
     POST /api/action     기술/교체 고르기 {code, pid, kind, index}
-    POST /api/leave      방 비우고 나가기 {code, pid}
+    POST /api/leave      방 비우고 나가기 {code, pid} (대전 중이면 기권패)
     GET  /rs/{key}       참가자가 보낸 스프라이트
 """
 
@@ -25,11 +27,12 @@ import time
 from pathlib import Path
 
 from fastapi import Request
+from loguru import logger
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from modules.app_factory import create_app
 from starlette.concurrency import run_in_threadpool
 
-from . import engine, store
+from . import engine, records, store
 
 app = create_app(title="tokemon-battle")
 
@@ -81,8 +84,35 @@ def _mutate(code: str, fn):
             result = fn(room)
         except ValueError as e:
             raise Fail(str(e)) from e
+        if room.phase == "ended":
+            _record(room, "finish")
         store.save(room)
         return result
+
+
+def _record(room, reason: str) -> None:
+    """끝난 대전을 전적에 한 번만 남긴다. 저장이 실패해도 대전 화면은 계속 돈다."""
+    if getattr(room, "recorded", False) or len(room.players) != 2:
+        return
+    room.recorded = True
+    p1, p2 = (p.get("uid", "") for p in room.players)
+    winner = None if room.winner in (None, "draw") else room.players[room.winner].get("uid", "")
+    try:
+        records.record_match(p1, p2, winner, room.size, room.turn, reason)
+    except Exception as e:  # noqa: BLE001
+        logger.error("tokemon-battle: 전적 저장 실패 {}: {}", room.code, e)
+
+
+def _uid(request: Request) -> str:
+    user = getattr(request.state, "user", None)
+    return (getattr(user, "email", "") or "").strip().lower() if user is not None else ""
+
+
+def _login_name(request: Request) -> str:
+    user = getattr(request.state, "user", None)
+    if user is None:
+        return ""
+    return (getattr(user, "username", "") or getattr(user, "email", "").split("@")[0] or "").strip()[:12]
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -92,11 +122,38 @@ def index() -> HTMLResponse:
 
 @app.get("/api/me")
 def me(request: Request) -> dict:
-    user = getattr(request.state, "user", None)
-    name = ""
-    if user is not None:
-        name = (getattr(user, "username", "") or getattr(user, "email", "").split("@")[0] or "").strip()
-    return {"trainer": name[:12], "teamMax": engine.TEAM_MAX, "limit": engine.TURN_SECONDS}
+    uid = _uid(request)
+    try:
+        name = records.name_of(uid, _login_name(request)) if uid else _login_name(request)
+    except Exception:  # noqa: BLE001 - 전적 저장소가 잠깐 안 돼도 화면은 뜬다
+        name = _login_name(request)
+    return {"trainer": name[:12], "id": uid, "teamMax": engine.TEAM_MAX, "limit": engine.TURN_SECONDS}
+
+
+@app.get("/api/profile")
+def profile(request: Request) -> dict:
+    uid = _uid(request)
+    try:
+        return records.profile(uid)
+    except Exception as e:  # noqa: BLE001
+        logger.error("tokemon-battle: 전적 조회 실패: {}", e)
+        raise Fail("전적을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.", 503) from e
+
+
+@app.get("/api/h2h")
+def h2h(request: Request, code: str = "", pid: str = "") -> dict:
+    """지금 방 상대와의 상대전적. 상대 아이디는 화면에 보내지 않고 서버에서만 쓴다."""
+    room = store.load(_code(code))
+    seat = room.seat_of(pid) if room else None
+    if room is None or seat is None or len(room.players) != 2:
+        return {"ok": False}
+    me_uid, opp = room.players[seat].get("uid", ""), room.players[1 - seat]
+    if not me_uid or me_uid != _uid(request) or me_uid == opp.get("uid"):
+        return {"ok": False, "same": me_uid == opp.get("uid")}
+    try:
+        return {"ok": True, "name": opp["name"], **records.head_to_head(me_uid, opp.get("uid", ""))}
+    except Exception:  # noqa: BLE001
+        return {"ok": False}
 
 
 @app.get("/api/rooms")
@@ -140,7 +197,12 @@ def room_info(code: str = "") -> dict:
 async def join(request: Request) -> dict:
     body = await _body(request)
     code = _code(body.get("code"))
-    pid = await run_in_threadpool(_mutate, code, lambda room: room.join(body.get("name"), body.get("team")))
+    uid, name = _uid(request), (str(body.get("name") or "").strip() or _login_name(request))[:12]
+    pid = await run_in_threadpool(_mutate, code, lambda room: room.join(name, body.get("team"), uid))
+    try:
+        await run_in_threadpool(records.set_name, uid, name)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("tokemon-battle: 이름 저장 실패: {}", e)
     return {"pid": pid, "code": code}
 
 
@@ -196,8 +258,13 @@ async def leave(request: Request) -> dict:
 def _leave_room(code: str, pid) -> None:
     with store.lock(code):
         room = store.load(code)
-        if room is not None and room.seat_of(pid) is not None:
-            store.delete(code)
+        seat = room.seat_of(pid) if room is not None else None
+        if seat is None:
+            return
+        if room.phase == "battle" and len(room.players) == 2:
+            room.winner = 1 - seat  # 대전 중에 나가면 기권패
+            _record(room, "forfeit")
+        store.delete(code)
 
 
 @app.get("/rs/{key}")

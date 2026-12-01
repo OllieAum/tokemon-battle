@@ -11,6 +11,15 @@ PokeTokenBar에서 모은 포켓몬으로 사내 동료와 턴제 대전을 하�
 2. 출전할 포켓몬을 고르고 `방 만들기` -> 4자리 코드를 상대에게 알려 준다.
 3. 상대는 코드를 입력하거나 `기다리는 방` 목록에서 들어온다.
 
+## 전적
+
+- 아이디는 사내 로그인 이메일(플랫폼이 확인한 값)이라 다른 사람 이름으로 대전할 수 없다.
+- 끝난 대전은 한 판씩 `matches` 에 남고, 승패·상대전적·순위는 그 기록으로 계산한다.
+- 대전 중에 나가면 기권패. 같은 계정끼리 한 대전은 남기지 않는다.
+- 저장소: `PLAYDB_DATABASE_ID`·`PLAYDB_TOKEN` 이 있으면 playdb, 없으면 Redis(임시). playdb 테이블:
+  - `players`: id BIGINT PK auto, uid VARCHAR(120) UNIQUE, name VARCHAR(24), updated_at DATETIME
+  - `matches`: id BIGINT PK auto, created_at DATETIME, p1 VARCHAR(120), p2 VARCHAR(120), winner VARCHAR(120) NULL, size TINYINT, turns INT, reason VARCHAR(12)
+
 ## 파일 구성
 
 ```
@@ -19,6 +28,7 @@ tokemon-battle/
 │   ├── main.py      # FastAPI 라우트
 │   ├── engine.py    # 배틀 규칙 (poke_battle.py 에서 옮김)
 │   ├── store.py     # 방 저장 (운영 Redis, 로컬 메모리)
+│   ├── records.py   # 전적 (playdb, 없으면 Redis)
 │   ├── moves.json   # 기술 데이터 (PokeAPI CSV 에서 생성, 920개)
 │   └── page.html    # 화면 (폴더 읽기 + 대전)
 └── tests/
@@ -30,7 +40,7 @@ tokemon-battle/
 |--------|------|------|
 | GET | `/` | 대전 화면 |
 
-API: `/api/me`, `/api/rooms`, `/api/create`, `/api/room`, `/api/join`, `/api/state`, `/api/action`, `/api/leave`, `/rs/{key}` (설명은 `app/main.py` 상단).
+API: `/api/me`, `/api/profile`, `/api/h2h`, `/api/rooms`, `/api/create`, `/api/room`, `/api/join`, `/api/state`, `/api/action`, `/api/leave`, `/rs/{key}` (설명은 `app/main.py` 상단).
 
 ## 설계 메모
 

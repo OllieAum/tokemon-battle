@@ -439,7 +439,7 @@ class Room:
         return p["team"][p["active"]]
 
     # -- 입장 --
-    def join(self, name, team):
+    def join(self, name, team, uid=""):
         with self.lock:
             if self.phase != "waiting" or len(self.players) >= 2:
                 raise ValueError("이미 대전 중인 방이에요. 끝난 뒤 '방 비우기'를 눌러 주세요.")
@@ -452,7 +452,8 @@ class Room:
             if self.players and self.players[0]["name"] == name:
                 name = name[:10] + " 2"
             pid = secrets.token_hex(8)
-            self.players.append({"pid": pid, "name": name, "team": mons, "active": 0})
+            # uid 는 로그인 이메일(전적용 고정 아이디). 화면으로는 보내지 않는다
+            self.players.append({"pid": pid, "uid": str(uid or ""), "name": name, "team": mons, "active": 0})
             self.v += 1
             if len(self.players) == 2:
                 self.phase = "loading"
