@@ -87,6 +87,15 @@ input{border:2px solid var(--line);background:var(--panel);border-radius:10px;pa
 .rooms{display:grid;gap:8px;margin-top:8px}
 .rec{display:flex;gap:18px;flex-wrap:wrap;align-items:baseline}
 .grid > #detail{grid-column:1 / -1}
+.tabs{display:flex;gap:4px;border-bottom:2px solid var(--line);margin:18px 0 4px;flex-wrap:wrap}
+.tabs button{border:2px solid transparent;border-bottom:none;border-radius:10px 10px 0 0;background:none;padding:9px 16px;font-weight:700;color:var(--soft);margin-bottom:-2px}
+.tabs button[aria-selected="true"]{border-color:var(--line);background:var(--panel);color:var(--ink)}
+.tabs button .cnt{font-size:12px;font-weight:600;margin-left:4px;color:var(--soft)}
+.strip{display:flex;align-items:center;gap:10px;flex-wrap:wrap;border:2px solid var(--hair);border-radius:12px;padding:8px 12px;background:var(--panel)}
+.strip .mons{display:flex;gap:4px;flex-wrap:wrap}
+.strip img{height:40px;image-rendering:pixelated}
+.strip .slot{position:relative;width:44px;height:44px;display:grid;place-items:center;border-radius:8px;background:var(--paper)}
+.strip .slot b{position:absolute;top:-4px;left:-4px;font-size:11px;background:var(--ink);color:var(--paper);border-radius:50%;width:16px;height:16px;display:grid;place-items:center}
 .gyms{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}
 .gym{border:2px solid var(--hair);border-radius:14px;background:var(--panel);padding:12px;display:flex;flex-direction:column;gap:6px}
 .gym.locked{opacity:.55}
@@ -482,6 +491,9 @@ async function showResultDelta(){
 }
 
 /* ---------- 별칭·즐겨찾기 (이 브라우저에 저장) / 정렬·필터 ---------- */
+let tab = 'battle';  // 준비 화면 탭: battle | practice | mons | record
+try{ tab = localStorage.getItem('tbb-tab') || 'battle'; }catch(e){}
+function setTab(t){ tab = t; try{ localStorage.setItem('tbb-tab', t); }catch(e){} renderSetup(); window.scrollTo(0, 0); }
 let prefs = {nick: {}, fav: {}};  // 포켓몬 고유 id -> 별칭 / 즐겨찾기
 const view = {sort: 'default', abil: new Set(), favOnly: false, q: ''};
 try{ const v = JSON.parse(localStorage.getItem('tbb-view') || 'null'); if(v){ view.sort = v.sort || 'default'; view.favOnly = !!v.favOnly; } }catch(e){}
@@ -733,21 +745,50 @@ function loadedText(){
   if(source === 'cache') return `${whenText(savedAt)}에 저장한 ${n}마리예요. 새로 잡은 포켓몬은 다시 읽어야 보여요.`;
   return `${folderName}에서 ${n}마리를 불러왔어요. 이 브라우저가 기억해 두니 다음엔 고를 필요 없어요.`;
 }
+/* 데려갈 포켓몬 요약 줄 (대전·연습 탭 위) */
+function stripHTML(){
+  if(!files || !me.mons.length) return `<div class="strip"><span>아직 포켓몬을 불러오지 않았어요.</span><button class="primary" data-tab="mons">내 포켓몬 불러오기</button></div>`;
+  const ok = picks.length === bringN();
+  return `<div class="strip"><b>데려갈 ${picks.length}/${bringN()}마리</b>
+    <div class="mons">${picks.map((i, k) => { const m = me.mons[i]; const u = spriteURL(m.front);
+      return `<span class="slot" title="${esc(shownName(m))}"><b>${k + 1}</b>${u ? `<img src="${esc(u)}" alt="${esc(shownName(m))}">` : esc(shownName(m).slice(0, 2))}</span>`; }).join('')}</div>
+    ${ok ? '' : `<span class="sub" style="margin:0;color:var(--hp-low)">${bringN()}마리를 골라야 해요</span>`}
+    <button data-tab="mons">바꾸기</button></div>`;
+}
 function renderSetup(){
   const max = bringN();
   const loaded = !!files;
   if(focusIdx !== null && me.mons.length && !visibleIdx().includes(focusIdx)) focusIdx = null;
-  const cards = cardsHTML();
-  const hiddenPicks = picks.filter(i => !visibleIdx().includes(i)).length;
-  app.innerHTML = `
-    <h1>토큰바 배틀</h1>
-    <p class="sub">PokeTokenBar에서 모은 포켓몬으로 사내 동료와 턴제 대전을 합니다.</p>
-    <div class="block box" id="profile">${profileHTML()}</div>
+  const TABS = [['battle', '대전'], ['practice', '연습 모드'], ['mons', '내 포켓몬'], ['record', '전적']];
+  const badgeCnt = prof && prof.badges ? ` <span class="cnt">${prof.badges.length}/${prof.gymCount || 8}</span>` : '';
+  const tabBar = `<div class="tabs" role="tablist">${TABS.map(([k, v]) =>
+    `<button role="tab" data-tab="${k}" aria-selected="${tab === k}">${v}${k === 'mons' && loaded ? ` <span class="cnt">${picks.length}/${max}</span>` : ''}${k === 'practice' ? badgeCnt : ''}</button>`).join('')}</div>`;
+  let body = '';
+  if(tab === 'battle'){
+    body = `<div class="block">${stripHTML()}</div>
     <div class="block two">
       <div><h2>들어갈 수 있는 방</h2><div class="rooms" id="rooms">${roomsHTML()}</div></div>
       <div><h2>지금 대전 중 · 관전하기</h2><div class="rooms" id="battles">${battlesHTML()}</div></div>
     </div>
-    <div class="block">
+    ${loaded ? `<div class="block two">
+      <div class="box"><h2>방 만들기</h2>
+        <p class="sub">방을 만들면 4자리 코드가 나와요. 상대에게 알려 주거나, 상대가 위 목록에서 바로 들어오면 됩니다. 상대가 들어오면 서로 데려온 포켓몬을 공개하고, 그중 ${BATTLE_N}마리를 골라 싸워요.</p>
+        <button id="host" class="primary">방 만들기</button></div>
+      <div class="box"><h2>코드로 들어가기</h2>
+        <p class="sub">상대에게 받은 방 코드를 입력하세요.</p>
+        <div class="inrow"><input id="codein" class="codein" maxlength="4" placeholder="ABCD" value="${esc(codeIn)}" aria-label="방 코드" autocomplete="off"><button id="join">들어가기</button></div></div>
+    </div>` : ''}`;
+  }else if(tab === 'practice'){
+    body = `<div class="block">${stripHTML()}</div>
+    <div class="block"><h2>체육관</h2>
+      <p class="sub">AI 관장과 겨뤄 이기면 뱃지를 얻어요. 앞 체육관 뱃지가 있어야 다음 체육관이 열려요. 양쪽 모두 Lv.${(gymsData && gymsData.level) || 50}로 맞춰 싸우고, 제한 시간이 없고, 전적·레이팅에는 남지 않아요.</p>
+      <div id="gyms">${gymsHTML()}</div></div>`;
+  }else if(tab === 'record'){
+    body = `<div class="block box" id="profile">${profileHTML()}</div>`;
+  }else{
+    const cards = cardsHTML();
+    const hiddenPicks = picks.filter(i => !visibleIdx().includes(i)).length;
+    body = `<div class="block">
       <h2>내 포켓몬 불러오기</h2>
       <div class="load">
         <input type="file" id="folder" webkitdirectory directory multiple>
@@ -766,40 +807,34 @@ function renderSetup(){
     <div class="block namerow"><label for="nm"><b>트레이너 이름</b></label><input id="nm" maxlength="12" value="${esc(trainer)}"><span class="sub" style="margin:0">순위와 상대전적에 이 이름으로 보여요.</span></div>
     <div class="block">
       <h2>데려갈 포켓몬 ${picks.length}/${max}</h2>
-      <p class="sub">${max}마리를 데려갑니다. 상대가 들어오면 서로 데려온 포켓몬을 공개하고, 그중 ${BATTLE_N}마리를 골라 싸워요.
+      <p class="sub">대전과 연습 모드에 이 ${max}마리를 데려가요. 누른 순서가 데려가는 순서예요.
         ${me.mons.length < BRING_MAX && me.mons.length >= BRING_MIN ? `(포켓몬이 ${me.mons.length}마리라 가진 만큼 데려가요)` : ''}</p>
       ${me.mons.length && me.mons.length < BRING_MIN ? `<p class="note">포켓몬이 ${BRING_MIN}마리 이상 있어야 대전할 수 있어요. 지금은 ${me.mons.length}마리예요.</p>` : ''}
       ${me.mons.length ? `${toolsHTML()}${hiddenPicks ? `<p class="sub">고른 포켓몬 중 ${hiddenPicks}마리가 필터로 가려져 있어요.</p>` : ''}<div class="grid">${cards}<div id="detail">${detailHTML()}</div></div>` : `<p class="note">출전할 수 있는 포켓몬이 없어요. PokeTokenBar에서 먼저 포켓몬을 모아 주세요.</p>`}
-    </div>
-    <div class="block"><h2>연습 모드 · 체육관</h2>
-      <p class="sub">AI 관장과 겨뤄 이기면 뱃지를 얻어요. 위에서 고른 포켓몬을 데려가고, 양쪽 모두 Lv.${(gymsData && gymsData.level) || 50}로 맞춰 싸워요. 제한 시간이 없고, 전적·레이팅에는 남지 않아요.</p>
-      <div id="gyms">${gymsHTML()}</div></div>
-    <div class="block two">
-      <div class="box"><h2>방 만들기</h2>
-        <p class="sub">방을 만들면 4자리 코드가 나와요. 상대에게 알려 주거나, 상대가 아래 목록에서 바로 들어오면 됩니다.</p>
-        <button id="host" class="primary">방 만들기</button></div>
-      <div class="box"><h2>코드로 들어가기</h2>
-        <p class="sub">상대에게 받은 방 코드를 입력하세요.</p>
-        <div class="inrow"><input id="codein" class="codein" maxlength="4" placeholder="ABCD" value="${esc(codeIn)}" aria-label="방 코드" autocomplete="off"><button id="join">들어가기</button></div></div>
-    </div>` : ''}
+    </div>` : ''}`;
+  }
+  app.innerHTML = `
+    <h1>토큰바 배틀</h1>
+    <p class="sub">PokeTokenBar에서 모은 포켓몬으로 사내 동료와 턴제 대전을 합니다.</p>
+    ${tabBar}
+    ${body}
     <div id="busy" class="busy" role="status"><i class="spin"></i><span></span></div>
     <p id="err" class="err" role="alert"></p>`;
-  document.getElementById('folder').onchange = async e => {
+  app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => setTab(b.dataset.tab));
+  const fo = document.getElementById('folder');
+  if(fo) fo.onchange = async e => {
     setErr('');
     setBusy('포켓몬을 불러오는 중입니다…');
     try{ await loadFolder(e.target.files); setBusy(''); renderSetup(); refreshRooms(); }
     catch(err){ setBusy(''); setErr(err.message); }
   };
-  if(!loaded) return;
-  document.getElementById('nm').oninput = e => trainer = e.target.value;
+  const nm = document.getElementById('nm'); if(nm) nm.oninput = e => trainer = e.target.value;
   const ci = document.getElementById('codein');
-  ci.oninput = e => codeIn = e.target.value.toUpperCase();
-  ci.onkeydown = e => { if(e.key === 'Enter') enter(false); };
-  document.getElementById('host').onclick = () => enter(true);
-  document.getElementById('join').onclick = () => enter(false);
+  if(ci){ ci.oninput = e => codeIn = e.target.value.toUpperCase(); ci.onkeydown = e => { if(e.key === 'Enter') enter(false); }; }
+  const ho = document.getElementById('host'); if(ho) ho.onclick = () => enter(true);
+  const jo = document.getElementById('join'); if(jo) jo.onclick = () => enter(false);
   bindRooms(); bindGyms();
-  bindCards(); bindTools();
-  placeDetail();
+  if(tab === 'mons' && loaded){ bindCards(); bindTools(); placeDetail(); }
 }
 function bindCards(){
   const max = bringN();
@@ -871,6 +906,8 @@ async function loadGyms(){
   try{ gymsData = await call('/api/gyms'); }catch(e){ gymsData = {error: e.message}; }
   const el = document.getElementById('gyms'); if(el){ el.innerHTML = gymsHTML(); bindGyms(); }
   const pb = document.getElementById('profile'); if(pb) pb.innerHTML = profileHTML();
+  const tb = app.querySelector('.tabs [data-tab="practice"]');  // 탭의 뱃지 수
+  if(tb && prof && prof.badges) tb.innerHTML = `연습 모드 <span class="cnt">${prof.badges.length}/${prof.gymCount || 8}</span>`;
 }
 const gymColor = g => ((TYPE[((g.roster || [])[0] || {types: ['normal']}).types[0]] || [])[1]) || '#777';
 function gymsHTML(){
@@ -891,6 +928,7 @@ async function startPractice(no){
   setErr('');
   if(me.mons.length < BRING_MIN) return setErr(`포켓몬이 ${BRING_MIN}마리 이상 있어야 도전할 수 있어요.`);
   if(picks.length !== bringN()) return setErr(`데려갈 포켓몬 ${bringN()}마리를 골라 주세요. 지금은 ${picks.length}마리예요.`);
+  try{ localStorage.setItem('tbb-tab', 'practice'); }catch(e){} tab = 'practice';  // 끝나고 돌아올 탭
   setBusy('체육관에 들어가는 중입니다…');
   try{
     const r = await call('/api/practice', {gym: no, name: trainer, team: await packTeam()}, 30000);
@@ -903,8 +941,7 @@ async function enter(asHost, joinCode){
   setErr('');
   if(!me.mons.length){
     if(joinCode){ codeIn = String(joinCode).toUpperCase(); }
-    const ld = document.getElementById('folder');
-    if(ld && ld.closest('.block')) ld.closest('.block').scrollIntoView({block: 'center', behavior: 'smooth'});
+    setTab('mons');
     return setErr(joinCode ? `${codeIn} 방에 들어가려면 먼저 내 PokeTokenBar 폴더를 불러와 주세요. 불러오면 코드 칸에 채워 둘게요.` : '먼저 내 PokeTokenBar 폴더를 불러와 주세요.');
   }
   if(me.mons.length < BRING_MIN) return setErr(`포켓몬이 ${BRING_MIN}마리 이상 있어야 대전할 수 있어요.`);
@@ -924,6 +961,7 @@ async function enter(asHost, joinCode){
     setBusy('포켓몬 데이터를 보내는 중입니다…');
     const team = await packTeam();
     const r = await call('/api/join', {code: c, name: trainer, team}, 30000);
+    tab = 'battle'; try{ localStorage.setItem('tbb-tab', 'battle'); }catch(e){}  // 끝나고 돌아올 탭
     code = c; pid = r.pid; save(); entering = false; startPolling();
   }catch(e){ setBusy(''); setErr(e.message); }
 }
