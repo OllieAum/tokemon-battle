@@ -70,12 +70,23 @@ class PlaydbRecords:
                 if not exists:
                     pdb.insert_row("players", {"uid": uid, "name": name})
 
+    def badges(self, uid: str) -> dict[int, str]:
+        with self._client() as pdb:
+            rows = pdb.query("SELECT gym, created_at FROM badges WHERE uid = %s", [uid]).records
+        return {int(r["gym"]): str(r["created_at"]) for r in rows}
+
+    def add_badge(self, uid: str, gym: int) -> None:
+        with self._client() as pdb:
+            if not pdb.query("SELECT id FROM badges WHERE uid = %s AND gym = %s", [uid, gym]).records:
+                pdb.insert_row("badges", {"uid": uid, "gym": gym})
+
 
 class KVRecords:
     """playdb 를 붙이기 전 임시 저장소. 대전 기록 전체를 JSON 하나로 둔다."""
 
     M_KEY = store.PREFIX + "rec:matches"
     N_KEY = store.PREFIX + "rec:names"
+    B_KEY = store.PREFIX + "rec:badges"
 
     def _get(self, key, default):
         raw = store.backend().get(key)
@@ -98,6 +109,15 @@ class KVRecords:
             names = self._get(self.N_KEY, {})
             names[uid] = name
             store.backend().set(self.N_KEY, json.dumps(names, ensure_ascii=False).encode(), KV_TTL)
+
+    def badges(self, uid: str) -> dict[int, str]:
+        return {int(k): v for k, v in self._get(self.B_KEY, {}).get(uid, {}).items()}
+
+    def add_badge(self, uid: str, gym: int) -> None:
+        with store.backend().lock(store.PREFIX + "lock:rec"):
+            allb = self._get(self.B_KEY, {})
+            allb.setdefault(uid, {}).setdefault(str(gym), time.strftime("%Y-%m-%d %H:%M:%S"))
+            store.backend().set(self.B_KEY, json.dumps(allb, ensure_ascii=False).encode(), KV_TTL)
 
 
 def backend():
@@ -233,6 +253,21 @@ def head_to_head(uid: str, other: str) -> dict:
         delta, after = changes[last["id"]][uid]
         out["last"] = {"id": last["id"], "delta": delta, "rating": after}
     return out
+
+
+def badges(uid: str) -> dict[int, str]:
+    """연습 모드 뱃지: 체육관 번호 -> 얻은 시각"""
+    if not uid:
+        return {}
+    return backend().badges(uid)
+
+
+def add_badge(uid: str, gym: int) -> bool:
+    if not uid:
+        return False
+    backend().add_badge(uid, int(gym))
+    logger.info("tokemon-battle: 뱃지 {} -> {}", gym, uid)
+    return True
 
 
 def profile(uid: str) -> dict:

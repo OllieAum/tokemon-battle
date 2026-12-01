@@ -17,6 +17,8 @@ Routes:
     GET  /api/watch      관전 ?code=&v=&l=&w=  (공개 정보만)
     POST /api/choose     팀 공개 후 싸울 3마리 고르기 {code, pid, picks}
     POST /api/action     기술/교체 고르기 {code, pid, kind, index}
+    GET  /api/gyms       연습 모드 체육관 목록과 내 뱃지
+    POST /api/practice   연습 대전 시작 {gym, name, team} -> {code, pid}
     POST /api/leave      방 비우고 나가기 {code, pid} (대전 중이면 기권패)
     GET  /rs/{key}       참가자가 보낸 스프라이트
 """
@@ -35,7 +37,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from modules.app_factory import create_app
 from starlette.concurrency import run_in_threadpool
 
-from . import engine, records, store
+from . import engine, practice, records, store
 
 app = create_app(title="tokemon-battle")
 logger.info("tokemon-battle: 전적 저장소 = {}", records.storage_name())
@@ -90,6 +92,8 @@ def _mutate(code: str, fn):
             raise Fail("방을 찾지 못했어요. 코드를 확인하거나 새로 만들어 주세요.", 404)
         try:
             result = fn(room)
+            if getattr(room, "practice", None):
+                practice.bot_step(room)  # 연습: 관장 차례면 바로 대신 고른다
         except ValueError as e:
             raise Fail(str(e)) from e
         if room.phase == "ended":
@@ -99,10 +103,19 @@ def _mutate(code: str, fn):
 
 
 def _record(room, reason: str) -> None:
-    """끝난 대전을 전적에 한 번만 남긴다. 저장이 실패해도 대전 화면은 계속 돈다."""
+    """끝난 대전을 전적에 한 번만 남긴다. 저장이 실패해도 대전 화면은 계속 돈다.
+    연습 대전은 전적·레이팅에 남기지 않고, 이기면 뱃지만 준다."""
     if getattr(room, "recorded", False) or len(room.players) != 2:
         return
     room.recorded = True
+    if getattr(room, "practice", None):
+        if room.winner == 0 and reason == "finish":
+            try:
+                records.add_badge(room.players[0].get("uid", ""), room.practice)
+                room.badge_won = True
+            except Exception as e:  # noqa: BLE001
+                logger.error("tokemon-battle: 뱃지 저장 실패 {}: {}", room.code, e)
+        return
     p1, p2 = (p.get("uid", "") for p in room.players)
     winner = None if room.winner in (None, "draw") else room.players[room.winner].get("uid", "")
     try:
@@ -142,7 +155,7 @@ def me(request: Request) -> dict:
 def profile(request: Request) -> dict:
     uid = _uid(request)
     try:
-        return records.profile(uid)
+        return dict(records.profile(uid), badges=sorted(records.badges(uid)), gymCount=len(practice.GYMS))
     except Exception as e:  # noqa: BLE001
         logger.error("tokemon-battle: 전적 조회 실패: {}", e)
         raise Fail("전적을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.", 503) from e
@@ -183,13 +196,17 @@ def rooms() -> dict:
     out = [
         {"code": m["code"], "size": m["size"], "host": (m.get("names") or [""])[0]}
         for m in metas
-        if m.get("phase") == "waiting" and len(m.get("names") or []) == 1 and now - m.get("ts", 0) < 3600
+        if not m.get("practice")
+        and m.get("phase") == "waiting"
+        and len(m.get("names") or []) == 1
+        and now - m.get("ts", 0) < 3600
     ]
     # 관전할 수 있는 대전: 진행 중이고 최근 5분 안에 움직임이 있던 방
     battles = [
         {"code": m["code"], "size": m["size"], "names": m.get("names") or [], "turn": m.get("turn", 0)}
         for m in metas
-        if m.get("phase") in ("select", "loading", "battle")
+        if not m.get("practice")
+        and m.get("phase") in ("select", "loading", "battle")
         and len(m.get("names") or []) == 2
         and now - m.get("ts", 0) < 300
     ]
@@ -255,7 +272,16 @@ def state(code: str = "", pid: str = "", v: int = 0, l: int = -1) -> dict:  # no
     room = _load_ticked(code)
     if room is None:
         return {"gone": True}
-    return dict(room.view(pid, v, since), watchers=store.watchers(code))
+    out = dict(room.view(pid, v, since), watchers=store.watchers(code))
+    if getattr(room, "practice", None) and not out.get("gone"):
+        out["practice"] = {
+            "gym": room.practice,
+            "badge": getattr(room, "practice_badge", ""),
+            "leader": room.players[1]["name"] if len(room.players) > 1 else "",
+            "lose": getattr(room, "practice_lose", ""),
+            "won": bool(getattr(room, "badge_won", False)),
+        }
+    return out
 
 
 def _load_ticked(code: str):
@@ -316,6 +342,75 @@ async def choose(request: Request) -> dict:
     return {"ok": True}
 
 
+@app.get("/api/gyms")
+def gyms(request: Request) -> dict:
+    """연습 모드 체육관 목록과 내 뱃지. 관장 포켓몬은 이름·타입·번호만 미리 보여 준다."""
+    try:
+        earned = records.badges(_uid(request))
+    except Exception:  # noqa: BLE001
+        earned = {}
+    out = []
+    for g in practice.GYMS:
+        out.append(
+            {
+                "no": g["no"],
+                "leader": g["leader"],
+                "gym": g["gym"],
+                "typeText": g["typeText"],
+                "badge": g["badge"],
+                "earned": earned.get(g["no"]),
+                "unlocked": practice.unlocked(g["no"], set(earned)),
+                "roster": [{"id": m["id"], "name": m["name"], "types": m["types"]} for m in g["roster"]],
+            }
+        )
+    return {"gyms": out, "level": practice.PRACTICE_LEVEL}
+
+
+@app.post("/api/practice")
+async def start_practice(request: Request) -> dict:
+    """연습 대전 시작 {gym, name, team} -> {code, pid}. 관장이 상대로 바로 들어오고 팀 공개로 넘어간다."""
+    body = await _body(request)
+    no = engine.clamp_int(body.get("gym"), 1, 99, 0)
+    g = practice.gym(no)
+    if not g:
+        raise Fail("없는 체육관이에요.")
+    uid = _uid(request)
+    if not practice.unlocked(no, set(await run_in_threadpool(_badges_safe, uid))):
+        raise Fail("앞 체육관의 뱃지를 먼저 얻어야 도전할 수 있어요.")
+    name = (str(body.get("name") or "").strip() or _login_name(request))[:12]
+    team = practice.at_practice_level(body.get("team") if isinstance(body.get("team"), list) else [])
+    return await run_in_threadpool(_create_practice, g, name, team, uid)
+
+
+def _badges_safe(uid: str) -> dict:
+    try:
+        return records.badges(uid)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _create_practice(g: dict, name: str, team: list, uid: str) -> dict:
+    for _ in range(20):
+        code = "".join(secrets.choice(CODE_CHARS) for _ in range(4))
+        if store.reserve(code):
+            break
+    else:
+        raise Fail("방을 만들지 못했어요. 다시 시도해 주세요.", 503)
+    with store.lock(code):
+        room = engine.Room(code)
+        room.practice, room.practice_smart, room.practice_hello = g["no"], g["smart"], g["hello"]
+        room.practice_badge, room.practice_lose = g["badge"], g["lose"]
+        try:
+            pid = room.join(name, team, uid)
+            room.join(g["leader"], practice.bot_team(g), "")
+            practice.bot_step(room)  # 관장은 팀 공개에서 바로 고른다
+        except ValueError as e:
+            store.delete(code)
+            raise Fail(str(e)) from e
+        store.save(room)
+    return {"code": code, "pid": pid}
+
+
 @app.post("/api/leave")
 async def leave(request: Request) -> dict:
     body = await _body(request)
@@ -330,7 +425,7 @@ def _leave_room(code: str, pid) -> None:
         seat = room.seat_of(pid) if room is not None else None
         if seat is None:
             return
-        if room.phase in ("select", "battle") and len(room.players) == 2:
+        if room.phase in ("select", "battle") and len(room.players) == 2 and not getattr(room, "practice", None):
             room.winner = 1 - seat  # 팀 공개 뒤나 대전 중에 나가면 기권패 (상대 팀 보고 도망가기 방지)
             _record(room, "forfeit")
         store.delete(code)
