@@ -1,0 +1,51 @@
+[project]
+name = "tokemon-battle"
+version = "0.1.0"
+requires-python = ">=3.12"
+# `gunicorn` is the runtime entrypoint (`scripts/entrypoint.sh` runs
+# `gunicorn $MODULE`). `modules` (= common) only brings `uvicorn[standard]`,
+# so without listing gunicorn explicitly the per-app .venv has no gunicorn
+# binary and the pod crashes at startup with `gunicorn: not found`.
+# Mirrors `apps/job-proxy/pyproject.toml`.
+dependencies = [
+    "modules",
+    "gunicorn>=25.3.0",
+]
+
+[tool.uv.sources]
+# Resolves `modules` to data-square/common/. The path is relative to
+# this pyproject.toml, so it works in two contexts:
+#   (1) When the data-square Docker child-pod build runs `uv sync --frozen`
+#       inside apps/<name>/, `../../common` points to /app/common/.
+#   (2) When `dataplay publish --as app` runs `uv lock` locally, the CLI
+#       temporarily symlinks the bundled common snapshot at the same
+#       relative position so resolution succeeds without a checkout.
+# Without this block, `uv lock` (and `uv sync`) falls back to PyPI and
+# pulls an unrelated package named `modules`.
+modules = { path = "../../common", editable = true }
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+# Without this, hatchling tries to auto-detect a Python package matching
+# the (hyphenated) project name and aborts with
+# `Call to hatchling.build.build_editable failed (exit status: 1)`. The
+# Dockerfile's child-pod `uv sync --frozen` runs an editable install of
+# the app workspace member, which exercises this build backend path.
+# Mirrors the pattern in apps/job-proxy/pyproject.toml.
+packages = ["app"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+# Same as `dataplay publish --check` and the server lint gate, so plain
+# `ruff check --fix . && ruff format .` in this folder gives the same result.
+line-length = 120
+target-version = "py312"

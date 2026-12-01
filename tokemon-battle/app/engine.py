@@ -1,0 +1,1030 @@
+"""토큰바 배틀 엔진 - poke_battle.py 의 배틀 로직을 data-playground 앱용으로 옮긴 것.
+
+원본과 다른 점
+- 방(Room)은 요청마다 저장소에서 꺼내 쓰고 다시 넣는다 (여러 프로세스·Pod 가 같은 방을 본다).
+  그래서 Room 은 pickle 가능해야 하고, 락은 저장소(Redis) 쪽에서 건다.
+- 기술 데이터는 앱에 묶어 둔 moves.json 을 먼저 쓰고, 없을 때만 PokeAPI 에서 받아 방에 함께 저장한다.
+- 제한 시간 처리는 백그라운드 스레드 대신, 상태를 조회할 때마다 tick() 을 부른다.
+"""
+
+import base64
+import json
+import math
+import os
+import random
+import re
+import secrets
+import threading
+import time
+import urllib.request
+
+TEAM_MAX = 6
+TURN_SECONDS = 20.0  # 한 번 고르는 데 주는 시간
+MOVE_API = "https://pokeapi.co/api/v2/move/"
+
+STATS = ["hp", "atk", "def", "spa", "spd", "spe"]
+API_STAT = {
+    "attack": "atk",
+    "defense": "def",
+    "special-attack": "spa",
+    "special-defense": "spd",
+    "speed": "spe",
+    "accuracy": "acc",
+    "evasion": "eva",
+}
+STAT_KO = {
+    "atk": "공격",
+    "def": "방어",
+    "spa": "특수공격",
+    "spd": "특수방어",
+    "spe": "스피드",
+    "acc": "명중률",
+    "eva": "회피율",
+}
+STATUS_KO = {"par": "마비", "brn": "화상", "psn": "독", "tox": "맹독", "slp": "잠듦", "frz": "얼음"}
+
+NATURES = {  # 성격: (올라가는 능력치, 내려가는 능력치)
+    "lonely": ("atk", "def"),
+    "brave": ("atk", "spe"),
+    "adamant": ("atk", "spa"),
+    "naughty": ("atk", "spd"),
+    "bold": ("def", "atk"),
+    "relaxed": ("def", "spe"),
+    "impish": ("def", "spa"),
+    "lax": ("def", "spd"),
+    "timid": ("spe", "atk"),
+    "hasty": ("spe", "def"),
+    "jolly": ("spe", "spa"),
+    "naive": ("spe", "spd"),
+    "modest": ("spa", "atk"),
+    "mild": ("spa", "def"),
+    "quiet": ("spa", "spe"),
+    "rash": ("spa", "spd"),
+    "calm": ("spd", "atk"),
+    "gentle": ("spd", "def"),
+    "sassy": ("spd", "spe"),
+    "careful": ("spd", "spa"),
+}
+
+TYPES = [
+    "normal",
+    "fire",
+    "water",
+    "electric",
+    "grass",
+    "ice",
+    "fighting",
+    "poison",
+    "ground",
+    "flying",
+    "psychic",
+    "bug",
+    "rock",
+    "ghost",
+    "dragon",
+    "dark",
+    "steel",
+    "fairy",
+]
+CHART = {  # 공격 타입 -> {방어 타입: 배율}
+    "normal": {"rock": 0.5, "ghost": 0, "steel": 0.5},
+    "fire": {"fire": 0.5, "water": 0.5, "grass": 2, "ice": 2, "bug": 2, "rock": 0.5, "dragon": 0.5, "steel": 2},
+    "water": {"fire": 2, "water": 0.5, "grass": 0.5, "ground": 2, "rock": 2, "dragon": 0.5},
+    "electric": {"water": 2, "electric": 0.5, "grass": 0.5, "ground": 0, "flying": 2, "dragon": 0.5},
+    "grass": {
+        "fire": 0.5,
+        "water": 2,
+        "grass": 0.5,
+        "poison": 0.5,
+        "ground": 2,
+        "flying": 0.5,
+        "bug": 0.5,
+        "rock": 2,
+        "dragon": 0.5,
+        "steel": 0.5,
+    },
+    "ice": {"fire": 0.5, "water": 0.5, "grass": 2, "ice": 0.5, "ground": 2, "flying": 2, "dragon": 2, "steel": 0.5},
+    "fighting": {
+        "normal": 2,
+        "ice": 2,
+        "poison": 0.5,
+        "flying": 0.5,
+        "psychic": 0.5,
+        "bug": 0.5,
+        "rock": 2,
+        "ghost": 0,
+        "dark": 2,
+        "steel": 2,
+        "fairy": 0.5,
+    },
+    "poison": {"grass": 2, "poison": 0.5, "ground": 0.5, "rock": 0.5, "ghost": 0.5, "steel": 0, "fairy": 2},
+    "ground": {"fire": 2, "electric": 2, "grass": 0.5, "poison": 2, "flying": 0, "bug": 0.5, "rock": 2, "steel": 2},
+    "flying": {"electric": 0.5, "grass": 2, "fighting": 2, "bug": 2, "rock": 0.5, "steel": 0.5},
+    "psychic": {"fighting": 2, "poison": 2, "psychic": 0.5, "dark": 0, "steel": 0.5},
+    "bug": {
+        "fire": 0.5,
+        "grass": 2,
+        "fighting": 0.5,
+        "poison": 0.5,
+        "flying": 0.5,
+        "psychic": 2,
+        "ghost": 0.5,
+        "dark": 2,
+        "steel": 0.5,
+        "fairy": 0.5,
+    },
+    "rock": {"fire": 2, "ice": 2, "fighting": 0.5, "ground": 0.5, "flying": 2, "bug": 2, "steel": 0.5},
+    "ghost": {"normal": 0, "psychic": 2, "ghost": 2, "dark": 0.5},
+    "dragon": {"dragon": 2, "steel": 0.5, "fairy": 0},
+    "dark": {"fighting": 0.5, "psychic": 2, "ghost": 2, "dark": 0.5, "fairy": 0.5},
+    "steel": {"fire": 0.5, "water": 0.5, "electric": 0.5, "ice": 2, "rock": 2, "steel": 0.5, "fairy": 2},
+    "fairy": {"fire": 0.5, "fighting": 2, "poison": 0.5, "dragon": 2, "dark": 2, "steel": 0.5},
+}
+SELF_TARGETS = {"user", "users-field", "user-and-allies", "user-or-ally", "ally"}
+RECHARGE_MOVES = {"hyper-beam", "giga-impact"}
+SLUG_RE = re.compile(r"^[a-z0-9-]{1,40}$")
+
+
+# ----------------------------------------------------------------------------
+# 기술 데이터 (앱에 묶은 moves.json, 없으면 PokeAPI)
+# ----------------------------------------------------------------------------
+with open(os.path.join(os.path.dirname(__file__), "moves.json"), encoding="utf-8") as _f:
+    MOVES = json.load(_f)
+BUNDLED = frozenset(MOVES)
+MOVES_LOCK = threading.Lock()
+FALLBACK = {
+    "type": "normal",
+    "cls": "physical",
+    "power": 60,
+    "acc": 100,
+    "pp": 15,
+    "prio": 0,
+    "target": "selected-pokemon",
+    "sc": [],
+    "scChance": 0,
+    "ail": "none",
+    "ailChance": 0,
+    "cat": "damage",
+    "drain": 0,
+    "heal": 0,
+    "flinch": 0,
+    "crit": 0,
+    "minHits": None,
+    "maxHits": None,
+    "fallback": True,
+}
+
+
+def fetch_json(url):
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "tokenbar-battle/1.0"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return None
+
+
+def normalize_move(j):
+    meta = j.get("meta") or {}
+    sc = []
+    for c in j.get("stat_changes") or []:
+        st = API_STAT.get((c.get("stat") or {}).get("name"))
+        if st and c.get("change"):
+            sc.append([st, int(c["change"])])
+    return {
+        "type": (j.get("type") or {}).get("name", "normal"),
+        "cls": (j.get("damage_class") or {}).get("name", "physical"),
+        "power": j.get("power"),
+        "acc": j.get("accuracy"),
+        "pp": j.get("pp") or 5,
+        "prio": j.get("priority") or 0,
+        "target": (j.get("target") or {}).get("name", "selected-pokemon"),
+        "sc": sc,
+        "scChance": meta.get("stat_chance") or 0,
+        "ail": (meta.get("ailment") or {}).get("name", "none"),
+        "ailChance": meta.get("ailment_chance") or 0,
+        "cat": (meta.get("category") or {}).get("name", ""),
+        "drain": meta.get("drain") or 0,
+        "heal": meta.get("healing") or 0,
+        "flinch": meta.get("flinch_chance") or 0,
+        "crit": meta.get("crit_rate") or 0,
+        "minHits": meta.get("min_hits"),
+        "maxHits": meta.get("max_hits"),
+    }
+
+
+def ensure_move(slug):
+    """기술 데이터를 확보한다. 묶음에 없으면 PokeAPI 에서 받아 온다. 받은 데이터(또는 None)를 돌려준다."""
+    with MOVES_LOCK:
+        if slug in MOVES and not MOVES[slug].get("fallback"):
+            return MOVES[slug]
+    j = fetch_json(MOVE_API + slug) if SLUG_RE.match(slug) else None
+    try:
+        data = normalize_move(j) if j and j.get("type") else None
+    except Exception:
+        data = None
+    if data:
+        with MOVES_LOCK:
+            MOVES[slug] = data
+    return data
+
+
+def move_data(slug):
+    return MOVES.get(slug) or FALLBACK
+
+
+# ----------------------------------------------------------------------------
+# 배틀 엔진
+# ----------------------------------------------------------------------------
+def josa(word, with_final, without_final):
+    """한글 받침에 맞춰 조사 붙이기: josa('램펄드','은','는') -> '램펄드는'"""
+    c = word[-1] if word else ""
+    if "가" <= c <= "힣":
+        return word + (with_final if (ord(c) - 0xAC00) % 28 else without_final)
+    return "%s%s(%s)" % (word, with_final, without_final)
+
+
+def clamp_int(v, lo, hi, default):
+    try:
+        return max(lo, min(hi, int(v)))
+    except Exception:
+        return default
+
+
+def calc_stats(base, ivs, level, nature):
+    up, down = NATURES.get(nature, (None, None))
+    out = {}
+    for k in STATS:
+        core = (2 * base[k] + ivs[k]) * level // 100
+        if k == "hp":
+            out[k] = core + level + 10
+        else:
+            v = core + 5
+            if k == up:
+                v = v * 11 // 10
+            elif k == down:
+                v = v * 9 // 10
+            out[k] = max(1, v)
+    return out
+
+
+def stage_mult(n):
+    return (2 + n) / 2 if n >= 0 else 2 / (2 - n)
+
+
+def acc_mult(n):
+    n = max(-6, min(6, n))
+    return (3 + n) / 3 if n >= 0 else 3 / (3 - n)
+
+
+def type_eff(mtype, def_types):
+    m = 1.0
+    for t in def_types:
+        m *= CHART.get(mtype, {}).get(t, 1)
+    return m
+
+
+def fresh_volatile(m):
+    m["stages"] = {k: 0 for k in ["atk", "def", "spa", "spd", "spe", "acc", "eva"]}
+    m["conf"] = 0
+    m["flinch"] = False
+    m["protect"] = False
+    m["protectCount"] = 0
+    m["recharge"] = False
+    m["tf"] = None
+    if m.get("status") == "tox":
+        m["toxN"] = 1
+
+
+def F(m, key):
+    """변신 중이면 변신한 값, 아니면 원래 값"""
+    tf = m.get("tf")
+    return tf[key] if tf and key in tf else m[key]
+
+
+def build_mon(raw, store):
+    def sprite(data):
+        return store(data) if isinstance(data, str) and data else None
+
+    level = clamp_int(raw.get("level"), 1, 100, 50)
+    base = {k: clamp_int((raw.get("baseStats") or {}).get(k), 1, 255, 50) for k in STATS}
+    ivs = {k: clamp_int((raw.get("ivs") or {}).get(k), 0, 31, 0) for k in STATS}
+    types = [t for t in (raw.get("types") or []) if t in TYPES][:2] or ["normal"]
+    moves = []
+    for mv in (raw.get("moves") or [])[:4]:
+        slug = str(mv.get("slug", ""))
+        if SLUG_RE.match(slug):
+            moves.append({"slug": slug, "name": str(mv.get("name") or slug)[:24], "pp": 0, "maxpp": 0})
+    stats = calc_stats(base, ivs, level, str(raw.get("nature", "")))
+    m = {
+        "name": str(raw.get("name") or "???")[:24],
+        "id": clamp_int(raw.get("id"), 0, 99999, 0),
+        "level": level,
+        "types": types,
+        "stats": stats,
+        "hp": stats["hp"],
+        "status": None,
+        "stTurns": 0,
+        "toxN": 1,
+        "moves": moves,
+        "ability": str(raw.get("ability") or "")[:40],
+        "abilityName": str(raw.get("abilityName") or "")[:24],
+        "gender": raw.get("gender") if raw.get("gender") in ("male", "female", "genderless") else None,
+        "shiny": bool(raw.get("shiny")),
+        "front": sprite(raw.get("frontData")),
+        "back": sprite(raw.get("backData")),
+        "faintLogged": False,
+    }
+    fresh_volatile(m)
+    return m
+
+
+class Room:
+    def __init__(self, code="", size=3):
+        self.code = code
+        self.lock = threading.RLock()
+        self.extra_moves = {}  # moves.json 에 없어 PokeAPI 에서 받은 기술. 다른 프로세스도 쓰도록 방에 함께 저장
+        self.size = clamp_int(size, 1, TEAM_MAX, 3)
+        self.reset()
+
+    # 저장소에 넣을 때 락과 스프라이트 원본은 뺀다 (스프라이트는 따로 저장)
+    def __getstate__(self):
+        d = dict(self.__dict__)
+        d.pop("lock", None)
+        d["sprites"] = {}
+        return d
+
+    def __setstate__(self, d):
+        self.__dict__.update(d)
+        self.lock = threading.RLock()
+        self.sprites = {}
+        if self.extra_moves:
+            with MOVES_LOCK:
+                for k, v in self.extra_moves.items():
+                    MOVES.setdefault(k, v)
+
+    def reset(self, size=None):
+        self.size = clamp_int(size, 1, TEAM_MAX, getattr(self, "size", 3))  # 몇 마리 대전인지
+        self.players = []
+        self.deadline = None  # 이 시각까지 안 고르면 자동 선택
+        self.dl_key = None
+        self.arm_seq = 0
+        self.sprites = {}  # 이번 요청에서 새로 받은 스프라이트: 키 -> (mime, bytes). 저장소가 따로 보관한다
+        self.seq = 0
+        self.phase = "waiting"  # waiting -> loading -> battle -> ended
+        self.log = []
+        self.v = 1
+        self.turn = 0
+        self.choices = {}
+        self.pending = set()
+        self.winner = None  # 0, 1, 또는 'draw'
+        self.gen = getattr(self, "gen", 0) + 1
+
+    # -- 기록 --
+    def snap(self):
+        """지금 필드에 나와 있는 두 포켓몬의 모습. 기록 한 줄마다 붙여서 화면 연출과 맞춘다."""
+        if len(self.players) < 2 or self.phase not in ("battle", "ended"):
+            return None
+        out = []
+        for p in self.players:
+            m = p["team"][p["active"]]
+            out.append(
+                {
+                    "name": m["name"],
+                    "level": m["level"],
+                    "hp": m["hp"],
+                    "max": m["stats"]["hp"],
+                    "pct": math.ceil(m["hp"] * 100 / m["stats"]["hp"]),
+                    "status": m["status"],
+                    "conf": m["conf"] > 0,
+                    "types": list(F(m, "types")),
+                    "front": F(m, "front"),
+                    "back": F(m, "back"),
+                    "gender": m["gender"],
+                    "stages": dict(m["stages"]),
+                    "ability": F(m, "abilityName"),
+                    "ft": m["hp"] <= 0,
+                    "trainer": p["name"],
+                    "bench": [x["hp"] <= 0 for x in p["team"]],
+                }
+            )
+        return out
+
+    def say(self, text, kind="", fx=None):
+        self.seq += 1
+        self.log.append({"i": self.seq, "t": text, "k": kind, "fx": fx, "snap": self.snap()})
+        if len(self.log) > 220:  # 방을 통째로 저장하므로 기록은 짧게 유지
+            self.log = self.log[-160:]
+
+    def store_sprite(self, data):
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except Exception:
+            return None
+        if len(raw) > 1_500_000:
+            return None
+        mime = "image/gif" if raw[:4] == b"GIF8" else "image/png" if raw[:8] == b"\x89PNG\r\n\x1a\n" else None
+        if not mime:
+            return None
+        key = secrets.token_hex(8)
+        self.sprites[key] = (mime, raw)
+        return "/rs/" + key
+
+    def nm(self, seat):
+        p = self.players[seat]
+        return "%s의 %s" % (p["name"], p["team"][p["active"]]["name"])
+
+    def act(self, seat):
+        p = self.players[seat]
+        return p["team"][p["active"]]
+
+    # -- 입장 --
+    def join(self, name, team):
+        with self.lock:
+            if self.phase != "waiting" or len(self.players) >= 2:
+                raise ValueError("이미 대전 중인 방이에요. 끝난 뒤 '방 비우기'를 눌러 주세요.")
+            if not isinstance(team, list) or len(team) != self.size:
+                raise ValueError("이 방은 %d마리 대전이에요. %d마리를 골라 주세요." % (self.size, self.size))
+            mons = [build_mon(r, self.store_sprite) for r in team if isinstance(r, dict)]
+            if not mons or any(not m["moves"] for m in mons):
+                raise ValueError("기술이 없는 포켓몬은 출전할 수 없어요.")
+            name = (str(name or "").strip() or "트레이너")[:12]
+            if self.players and self.players[0]["name"] == name:
+                name = name[:10] + " 2"
+            pid = secrets.token_hex(8)
+            self.players.append({"pid": pid, "name": name, "team": mons, "active": 0})
+            self.v += 1
+            if len(self.players) == 2:
+                self.phase = "loading"
+                self._load_and_start(self.gen)
+            return pid
+
+    def _load_and_start(self, gen):
+        slugs = sorted({mv["slug"] for p in self.players for m in p["team"] for mv in m["moves"]})
+        results = []
+        for slug in slugs:
+            data = ensure_move(slug)
+            results.append(bool(data))
+            if data and slug not in BUNDLED:
+                self.extra_moves[slug] = data
+        with self.lock:
+            if gen != self.gen:
+                return
+            for p in self.players:
+                for m in p["team"]:
+                    for mv in m["moves"]:
+                        mv["pp"] = mv["maxpp"] = move_data(mv["slug"])["pp"]
+            self.phase = "battle"
+            self.turn = 1
+            self.say("%s vs %s" % (self.players[0]["name"], self.players[1]["name"]), "head")
+            missing = len(results) - sum(results)
+            if missing:
+                self.say("기술 %d개의 데이터를 찾지 못해 위력 60 노말 기술로 처리합니다." % missing, "warn")
+            for s in (0, 1):
+                self.say("%s 나왔다!" % josa(self.nm(s), "이", "가"), fx={"k": "in", "s": s})
+            self._arm()
+            self.v += 1
+
+    # -- 제한 시간 --
+    def _arm(self):
+        """고를 차례가 새로 오면 제한 시간을 다시 건다. 방금 생긴 기록만큼 연출 시간을 더 준다."""
+        if self.phase != "battle":
+            self.deadline = None
+            return
+        key = (self.turn, bool(self.pending))
+        if key != self.dl_key:
+            self.dl_key = key
+            grace = min(10.0, 0.7 * (self.seq - self.arm_seq))
+            self.arm_seq = self.seq
+            self.deadline = time.time() + TURN_SECONDS + grace
+
+    def tick(self):
+        """제한 시간이 지났으면 아직 안 고른 사람 대신 골라 준다."""
+        with self.lock:
+            if self.phase != "battle" or not self.deadline or time.time() < self.deadline:
+                return
+            for seat in (0, 1):
+                if self.phase != "battle":
+                    break
+                need = self.need(seat)
+                if need not in ("move", "switch"):
+                    continue
+                p = self.players[seat]
+                self.say("%s 시간 초과! 자동으로 골랐어요" % p["name"], "warn")
+                if need == "switch":
+                    kind = "switch"
+                    idx = next(i for i, m in enumerate(p["team"]) if m["hp"] > 0 and i != p["active"])
+                else:
+                    kind = "move"
+                    usable = [i for i, mv in enumerate(F(self.act(seat), "moves")) if mv["pp"] > 0]
+                    idx = random.choice(usable) if usable else -1
+                self.action(p["pid"], kind, idx)
+
+    def left(self):
+        if self.phase != "battle" or not self.deadline:
+            return None
+        return max(0.0, self.deadline - time.time())
+
+    # -- 행동 접수 --
+    def seat_of(self, pid):
+        for i, p in enumerate(self.players):
+            if p["pid"] == pid:
+                return i
+        return None
+
+    def need(self, seat):
+        if self.phase != "battle":
+            return None
+        if self.pending:
+            return "switch" if seat in self.pending else "wait"
+        return "wait" if seat in self.choices else "move"
+
+    def action(self, pid, kind, idx):
+        with self.lock:
+            seat = self.seat_of(pid)
+            if seat is None:
+                raise ValueError("이 방의 참가자가 아니에요.")
+            need = self.need(seat)
+            if need not in ("move", "switch"):
+                raise ValueError("지금은 고를 수 없어요.")
+            p = self.players[seat]
+            idx = clamp_int(idx, -1, 9, -2)
+            if kind == "switch":
+                if not (0 <= idx < len(p["team"])) or idx == p["active"] or p["team"][idx]["hp"] <= 0:
+                    raise ValueError("그 포켓몬은 내보낼 수 없어요.")
+            elif kind == "move" and need == "move":
+                moves = F(self.act(seat), "moves")
+                if idx == -1:
+                    if any(mv["pp"] > 0 for mv in moves):
+                        raise ValueError("아직 쓸 수 있는 기술이 있어요.")
+                elif not (0 <= idx < len(moves)) or moves[idx]["pp"] <= 0:
+                    raise ValueError("그 기술은 쓸 수 없어요.")
+            else:
+                raise ValueError("교체할 포켓몬을 골라 주세요.")
+
+            if need == "switch":
+                self._switch_in(seat, idx)
+                self.pending.discard(seat)
+                if not self.pending:
+                    self.turn += 1
+            else:
+                self.choices[seat] = (kind, idx)
+                if len(self.choices) == 2:
+                    self._resolve()
+            self._arm()
+            self.v += 1
+
+    # -- 턴 진행 --
+    def _switch_in(self, seat, idx):
+        p = self.players[seat]
+        old = p["team"][p["active"]]
+        if old["hp"] > 0:
+            self.say("%s, 돌아와!" % self.nm(seat), fx={"k": "out", "s": seat})
+        fresh_volatile(old)
+        p["active"] = idx
+        fresh_volatile(p["team"][idx])
+        self.say("%s 나왔다!" % josa(self.nm(seat), "이", "가"), fx={"k": "in", "s": seat})
+
+    def _speed(self, seat):
+        m = self.act(seat)
+        v = F(m, "stats")["spe"] * stage_mult(m["stages"]["spe"])
+        return v * (0.5 if m["status"] == "par" else 1)
+
+    def _resolve(self):
+        self.say("%d턴" % self.turn, "turn")
+        ch = self.choices
+        self.choices = {}
+        tie = {0: random.random(), 1: random.random()}
+        for s in sorted((s for s in ch if ch[s][0] == "switch"), key=lambda s: (-self._speed(s), tie[s])):
+            self._switch_in(s, ch[s][1])
+
+        def prio(s):
+            idx = ch[s][1]
+            moves = F(self.act(s), "moves")
+            p = move_data(moves[idx]["slug"])["prio"] if 0 <= idx < len(moves) else 0
+            return (-p, -self._speed(s), tie[s])
+
+        for s in sorted((s for s in ch if ch[s][0] == "move"), key=prio):
+            self._use_move(s, ch[s][1])
+            self._log_faints()
+
+        # 턴 끝: 상태이상 피해
+        for s in (0, 1):
+            m = self.act(s)
+            if m["hp"] > 0 and m["status"] in ("brn", "psn", "tox"):
+                mx = m["stats"]["hp"]
+                if m["status"] == "brn":
+                    d, why = mx // 16, "화상"
+                elif m["status"] == "psn":
+                    d, why = mx // 8, "독"
+                else:
+                    d, why = mx * m["toxN"] // 16, "맹독"
+                    m["toxN"] = min(15, m["toxN"] + 1)
+                code = m["status"]
+                m["hp"] = max(0, m["hp"] - max(1, d))
+                self.say(
+                    "%s %s 데미지를 입었다" % (josa(self.nm(s), "은", "는"), why), fx={"k": "dot", "s": s, "c": code}
+                )
+            m["flinch"] = False
+            m["protect"] = False
+        self._log_faints()
+
+        alive = [any(m["hp"] > 0 for m in p["team"]) for p in self.players]
+        if not all(alive):
+            self.phase = "ended"
+            self.winner = "draw" if not any(alive) else (0 if alive[0] else 1)
+            self.say("무승부!" if self.winner == "draw" else "%s의 승리!" % self.players[self.winner]["name"], "head")
+            return
+        self.pending = {s for s in (0, 1) if self.act(s)["hp"] <= 0}
+        if not self.pending:
+            self.turn += 1
+
+    def _log_faints(self):
+        for s in (0, 1):
+            m = self.act(s)
+            if m["hp"] <= 0 and not m["faintLogged"]:
+                m["faintLogged"] = True
+                m["status"] = None
+                self.say("%s 쓰러졌다!" % josa(self.nm(s), "은", "는"), "faint", fx={"k": "faint", "s": s})
+
+    def _stage(self, seat, stat, change):
+        m = self.act(seat)
+        cur = m["stages"][stat]
+        new = max(-6, min(6, cur + change))
+        who = self.nm(seat)
+        if new == cur:
+            self.say(
+                "%s의 %s 더 %s 않는다" % (who, josa(STAT_KO[stat], "은", "는"), "오르지" if change > 0 else "내려가지")
+            )
+            return False
+        m["stages"][stat] = new
+        word = ("크게 " if abs(change) >= 2 else "") + ("올라갔다" if change > 0 else "떨어졌다")
+        self.say(
+            "%s의 %s %s" % (who, josa(STAT_KO[stat], "이", "가"), word),
+            fx={"k": "stage", "s": seat, "d": 1 if change > 0 else -1},
+        )
+        return True
+
+    def _ailment(self, seat, ail):
+        m = self.act(seat)
+        who = self.nm(seat)
+        types = F(m, "types")
+        if ail == "confusion":
+            if m["conf"] > 0:
+                return False
+            m["conf"] = random.randint(2, 5)
+            self.say("%s 혼란에 빠졌다" % josa(who, "은", "는"), fx={"k": "status", "s": seat, "c": "conf"})
+            return True
+        code = {"paralysis": "par", "burn": "brn", "poison": "psn", "tox": "tox", "sleep": "slp", "freeze": "frz"}.get(
+            ail
+        )
+        if not code or m["status"]:
+            return False
+        immune = {
+            "par": ["electric"],
+            "brn": ["fire"],
+            "psn": ["poison", "steel"],
+            "tox": ["poison", "steel"],
+            "frz": ["ice"],
+        }.get(code, [])
+        if any(t in types for t in immune) or (code == "par" and F(m, "ability") == "limber"):
+            self.say("%s에게는 효과가 없는 것 같다" % who)
+            return False
+        m["status"] = code
+        m["stTurns"] = random.randint(2, 4) if code == "slp" else 0
+        m["toxN"] = 1
+        self.say(
+            "%s %s 상태가 되었다" % (josa(who, "은", "는"), STATUS_KO[code]), fx={"k": "status", "s": seat, "c": code}
+        )
+        return True
+
+    def _damage(self, u, t, d, power, mtype, eff):
+        cls = d["cls"]
+        a_key, d_key = ("atk", "def") if cls == "physical" else ("spa", "spd")
+        atk = F(u, "stats")[a_key] * stage_mult(u["stages"][a_key])
+        dfn = F(t, "stats")[d_key] * stage_mult(t["stages"][d_key])
+        crit = random.random() < [1 / 24, 1 / 8, 1 / 2, 1][min(3, d.get("crit") or 0)]
+        dmg = ((2 * u["level"] / 5 + 2) * power * atk / max(1, dfn)) / 50 + 2
+        if mtype and mtype in F(u, "types"):
+            dmg *= 1.5
+        dmg *= eff * (1.5 if crit else 1) * random.uniform(0.85, 1.0)
+        if u["status"] == "brn" and cls == "physical":
+            dmg *= 0.5
+        return max(1, int(dmg)), crit
+
+    def _use_move(self, seat, idx):
+        u, t = self.act(seat), self.act(1 - seat)
+        if u["hp"] <= 0:
+            return
+        who, foe = self.nm(seat), self.nm(1 - seat)
+        whoT = josa(who, "은", "는")
+        # 행동 전 확인
+        if u["recharge"]:
+            u["recharge"] = False
+            self.say("%s 반동으로 움직일 수 없다" % whoT)
+            return
+        if u["flinch"]:
+            self.say("%s 풀이 죽어 기술을 쓸 수 없다" % whoT)
+            return
+        if u["status"] == "slp":
+            u["stTurns"] -= 1
+            if u["stTurns"] > 0:
+                self.say("%s 쿨쿨 잠들어 있다" % whoT, fx={"k": "status", "s": seat, "c": "slp"})
+                return
+            u["status"] = None
+            self.say("%s 눈을 떴다" % whoT)
+        if u["status"] == "frz":
+            if random.random() < 0.2:
+                u["status"] = None
+                self.say("%s의 얼음이 녹았다" % who)
+            else:
+                self.say("%s 얼어서 움직일 수 없다" % whoT, fx={"k": "status", "s": seat, "c": "frz"})
+                return
+        if u["status"] == "par" and random.random() < 0.25:
+            self.say("%s 몸이 저려서 움직일 수 없다" % whoT, fx={"k": "status", "s": seat, "c": "par"})
+            return
+        if u["conf"] > 0:
+            u["conf"] -= 1
+            if u["conf"] == 0:
+                self.say("%s의 혼란이 풀렸다" % who)
+            else:
+                self.say("%s 혼란해 있다" % whoT, fx={"k": "status", "s": seat, "c": "conf"})
+                if random.random() < 1 / 3:
+                    dmg, _ = self._damage(u, u, {"cls": "physical", "crit": 0}, 40, None, 1)
+                    u["hp"] = max(0, u["hp"] - dmg)
+                    self.say("영문도 모른 채 자신을 공격했다", fx={"k": "hit", "s": seat, "t": "normal", "eff": 1})
+                    return
+
+        # 기술 고르기
+        if idx == -1:
+            mv = {"slug": "struggle", "name": "발버둥"}
+            d = dict(FALLBACK, power=50, acc=None, type=None, fallback=False)
+        else:
+            mv = F(u, "moves")[idx]
+            mv["pp"] = max(0, mv["pp"] - 1)
+            d = move_data(mv["slug"])
+        slug = mv["slug"]
+        self.say(
+            "%s의 %s!" % (who, mv["name"]),
+            "move",
+            fx={
+                "k": "move",
+                "s": seat,
+                "t": d["type"] or "normal",
+                "c": d["cls"],
+                "self": d["target"] in SELF_TARGETS or slug in ("protect", "rest"),
+            },
+        )
+        if slug != "protect":
+            u["protectCount"] = 0
+
+        # 따로 처리하는 기술
+        if slug == "protect":
+            if random.random() < 0.5 ** u["protectCount"]:
+                u["protect"] = True
+                u["protectCount"] += 1
+                self.say("%s 방어 태세에 들어갔다" % whoT, fx={"k": "protect", "s": seat})
+            else:
+                u["protectCount"] = 0
+                self.say("그러나 실패했다")
+            return
+        if slug == "rest":
+            if u["hp"] >= u["stats"]["hp"]:
+                self.say("그러나 실패했다")
+                return
+            u["hp"] = u["stats"]["hp"]
+            u["status"], u["stTurns"] = "slp", 3
+            self.say("%s 잠들어서 체력을 회복했다" % whoT, fx={"k": "heal", "s": seat})
+            return
+        if slug == "transform":
+            if t["hp"] <= 0 or u["tf"] or t["tf"] or t["protect"]:
+                self.say("그러나 실패했다")
+                return
+            u["tf"] = {
+                "types": list(t["types"]),
+                "stats": dict(t["stats"], hp=u["stats"]["hp"]),
+                "moves": [{"slug": m["slug"], "name": m["name"], "pp": 5, "maxpp": 5} for m in t["moves"]],
+                "front": t["front"],
+                "back": t["back"],
+                "ability": t["ability"],
+                "abilityName": t["abilityName"],
+                "look": t["name"],
+            }
+            u["stages"] = dict(t["stages"])
+            self.say("%s %s 변신했다" % (whoT, josa(t["name"], "으로", "로")), fx={"k": "transform", "s": seat})
+            return
+
+        self_target = d["target"] in SELF_TARGETS
+        status_move = d["cls"] == "status"
+        mtype = d["type"]
+
+        if not self_target:
+            if t["hp"] <= 0:
+                self.say("그러나 상대가 없다")
+                return
+            if t["protect"]:
+                self.say("%s 공격으로부터 몸을 지켰다" % josa(foe, "은", "는"), fx={"k": "protect", "s": 1 - seat})
+                return
+            ohko = d["cat"] == "ohko"
+            if ohko:
+                hit = u["level"] >= t["level"] and random.random() * 100 < 30 + u["level"] - t["level"]
+            elif d["acc"] is None:
+                hit = True
+            else:
+                hit = random.random() * 100 < d["acc"] * acc_mult(u["stages"]["acc"] - t["stages"]["eva"])
+            if not hit:
+                self.say("그러나 %s에게는 맞지 않았다" % foe, fx={"k": "miss", "s": 1 - seat})
+                return
+
+        if not status_move:
+            eff = type_eff(mtype, F(t, "types")) if mtype else 1.0
+            if mtype == "ground" and F(t, "ability") == "levitate" and F(u, "ability") != "mold-breaker":
+                eff = 0
+            if eff == 0:
+                self.say("%s에게는 효과가 없는 것 같다" % foe)
+                return
+            before = t["hp"]
+            hits, any_crit = 1, False
+            if d["cat"] == "ohko":
+                t["hp"] = 0
+            elif slug == "psywave":
+                t["hp"] = max(0, t["hp"] - max(1, u["level"] * random.randint(50, 150) // 100))
+            else:
+                power = d["power"]
+                if slug == "gyro-ball":
+                    my_spe = F(u, "stats")["spe"] * stage_mult(u["stages"]["spe"])
+                    foe_spe = F(t, "stats")["spe"] * stage_mult(t["stages"]["spe"])
+                    power = min(150, int(25 * foe_spe / max(1, my_spe)) + 1)
+                power = power or 60
+                n = random.randint(d["minHits"], d["maxHits"]) if d.get("minHits") and d.get("maxHits") else 1
+                hits = 0
+                for _ in range(n):
+                    dmg, crit = self._damage(u, t, d, power, mtype, eff)
+                    any_crit = any_crit or crit
+                    t["hp"] = max(0, t["hp"] - dmg)
+                    hits += 1
+                    if t["hp"] <= 0:
+                        break
+            dealt = before - t["hp"]
+            self.say(
+                "%s의 체력 -%d%%" % (foe, math.ceil(dealt * 100 / t["stats"]["hp"])),
+                "dmg",
+                fx={
+                    "k": "hit",
+                    "s": 1 - seat,
+                    "t": mtype or "normal",
+                    "eff": eff,
+                    "crit": any_crit,
+                    "ohko": d["cat"] == "ohko",
+                },
+            )
+            if d["cat"] == "ohko":
+                self.say("일격필살!", "eff")
+            if any_crit:
+                self.say("급소에 맞았다!", "eff")
+            if eff > 1:
+                self.say("효과가 굉장했다!", "eff")
+            elif eff < 1:
+                self.say("효과가 별로인 듯하다", "eff")
+            if hits > 1:
+                self.say("%d번 맞았다" % hits)
+
+            if slug == "struggle":
+                u["hp"] = max(0, u["hp"] - max(1, u["stats"]["hp"] // 4))
+                self.say("%s 반동 데미지를 입었다" % whoT, fx={"k": "recoil", "s": seat})
+            elif d["drain"] > 0 and dealt:
+                u["hp"] = min(u["stats"]["hp"], u["hp"] + max(1, dealt * d["drain"] // 100))
+                self.say("%s 체력을 흡수했다" % whoT, fx={"k": "heal", "s": seat})
+            elif d["drain"] < 0 and dealt:
+                u["hp"] = max(0, u["hp"] - max(1, dealt * -d["drain"] // 100))
+                self.say("%s 반동 데미지를 입었다" % whoT, fx={"k": "recoil", "s": seat})
+
+            # 추가 효과
+            if d["sc"] and random.random() * 100 < (d["scChance"] or 100):
+                to = seat if d["cat"] == "damage+raise" else 1 - seat
+                if self.act(to)["hp"] > 0:
+                    for st, chg in d["sc"]:
+                        self._stage(to, st, chg)
+            if t["hp"] > 0:
+                if d["ail"] not in ("none", "unknown") and random.random() * 100 < (d["ailChance"] or 100):
+                    self._ailment(1 - seat, d["ail"])
+                if d["flinch"] and random.random() * 100 < d["flinch"]:
+                    t["flinch"] = True
+            if slug in RECHARGE_MOVES and u["hp"] > 0:
+                u["recharge"] = True
+            return
+
+        # 변화 기술
+        done = False
+        to = seat if self_target else 1 - seat
+        if not self_target and slug == "thunder-wave" and type_eff("electric", F(t, "types")) == 0:
+            self.say("%s에게는 효과가 없는 것 같다" % foe)
+            return
+        for st, chg in d["sc"]:
+            self._stage(to, st, chg)
+            done = True
+        if d["ail"] not in ("none", "unknown") and not self_target:
+            ail = "tox" if slug == "toxic" else d["ail"]
+            if ail in ("paralysis", "burn", "poison", "tox", "sleep", "freeze", "confusion"):
+                if not self._ailment(1 - seat, ail):
+                    self.say("그러나 실패했다")
+                done = True
+        if d["heal"] > 0:
+            m = self.act(to)
+            if m["hp"] >= m["stats"]["hp"]:
+                self.say("그러나 체력이 가득 차 있다")
+            else:
+                m["hp"] = min(m["stats"]["hp"], m["hp"] + max(1, m["stats"]["hp"] * d["heal"] // 100))
+                self.say("%s 체력을 회복했다" % josa(self.nm(to), "은", "는"), fx={"k": "heal", "s": to})
+            done = True
+        if not done:
+            self.say("그러나 아무 일도 일어나지 않았다 (이 기술의 효과는 아직 구현되지 않았어요)")
+
+    # -- 화면에 보낼 상태 --
+    def view(self, pid, known_v, since=-1):
+        with self.lock:
+            seat = self.seat_of(pid)
+            if seat is None:
+                return {"gone": True}
+            if known_v == self.v:
+                return {"same": True, "v": self.v, "left": self.left()}
+            out = {
+                "v": self.v,
+                "phase": self.phase,
+                "turn": self.turn,
+                "seat": seat,
+                "size": self.size,
+                "names": [p["name"] for p in self.players],
+                "need": self.need(seat),
+                "winner": None,
+                "left": self.left(),
+                "limit": TURN_SECONDS,
+            }
+
+            def mine_only(snap):  # 상대의 정확한 체력 숫자는 보내지 않는다
+                if not snap:
+                    return snap
+                s2 = [dict(x) for x in snap]
+                s2[1 - seat].pop("hp", None)
+                s2[1 - seat].pop("max", None)
+                return s2
+
+            new = [e for e in self.log if e["i"] > since]
+            new = new[-60:] if since < 0 else new[-200:]
+            out["log"] = [dict(e, snap=mine_only(e["snap"])) for e in new]
+            out["snap"] = mine_only(self.snap())
+            if self.winner is not None:
+                out["winner"] = "draw" if self.winner == "draw" else ("you" if self.winner == seat else "opp")
+            me = self.players[seat]
+
+            def own(m):
+                return {
+                    "name": m["name"],
+                    "look": (m["tf"] or {}).get("look"),
+                    "level": m["level"],
+                    "hp": m["hp"],
+                    "maxhp": m["stats"]["hp"],
+                    "status": m["status"],
+                    "conf": m["conf"] > 0,
+                    "types": F(m, "types"),
+                    "front": F(m, "front"),
+                    "back": F(m, "back"),
+                    "abilityName": F(m, "abilityName"),
+                    "stages": m["stages"],
+                    "gender": m["gender"],
+                    "moves": [
+                        dict(
+                            slug=mv["slug"],
+                            name=mv["name"],
+                            pp=mv["pp"],
+                            maxpp=mv["maxpp"],
+                            type=move_data(mv["slug"])["type"],
+                            cls=move_data(mv["slug"])["cls"],
+                            power=move_data(mv["slug"])["power"],
+                            acc=move_data(mv["slug"])["acc"],
+                        )
+                        for mv in F(m, "moves")
+                    ],
+                }
+
+            out["you"] = {"active": me["active"], "team": [own(m) for m in me["team"]]}
+            if len(self.players) == 2:
+                op = self.players[1 - seat]
+                a = op["team"][op["active"]]
+                out["opp"] = {
+                    "name": op["name"],
+                    "bench": [{"fainted": m["hp"] <= 0, "active": i == op["active"]} for i, m in enumerate(op["team"])],
+                    "active": {
+                        "name": a["name"],
+                        "look": (a["tf"] or {}).get("look"),
+                        "level": a["level"],
+                        "hpPct": math.ceil(a["hp"] * 100 / a["stats"]["hp"]),
+                        "status": a["status"],
+                        "conf": a["conf"] > 0,
+                        "types": F(a, "types"),
+                        "front": F(a, "front"),
+                        "stages": a["stages"],
+                        "gender": a["gender"],
+                    },
+                }
+            return out
