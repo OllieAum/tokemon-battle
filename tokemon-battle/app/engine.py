@@ -348,6 +348,9 @@ class Room:
         self.lock = threading.RLock()
         self.extra_moves = {}  # moves.json 에 없어 PokeAPI 에서 받은 기술. 다른 프로세스도 쓰도록 방에 함께 저장
         self.size = BATTLE_SIZE  # 예전 방식(마릿수 선택)은 없어졌다. size 인자는 호환용
+        self.practice = None  # 연습 모드면 체육관 번호 (관장이 1번 자리)
+        self.practice_smart = 0.0
+        self.practice_hello = ""
         self.reset()
 
     # 저장소에 넣을 때 락과 스프라이트 원본은 뺀다 (스프라이트는 따로 저장)
@@ -394,6 +397,7 @@ class Room:
             out.append(
                 {
                     "name": m["name"],
+                    "id": m["id"],
                     "level": m["level"],
                     "hp": m["hp"],
                     "max": m["stats"]["hp"],
@@ -466,7 +470,7 @@ class Room:
             self.v += 1
             if len(self.players) == 2:
                 self.phase = "select"
-                self.deadline = time.time() + SELECT_SECONDS
+                self.deadline = None if getattr(self, "practice", None) else time.time() + SELECT_SECONDS
             return pid
 
     # -- 팀 공개 후 3마리 고르기 --
@@ -517,6 +521,8 @@ class Room:
             self.phase = "battle"
             self.turn = 1
             self.say("%s vs %s" % (self.players[0]["name"], self.players[1]["name"]), "head")
+            if getattr(self, "practice_hello", ""):
+                self.say("%s: “%s”" % (self.players[1]["name"], self.practice_hello))
             missing = len(results) - sum(results)
             if missing:
                 self.say("기술 %d개의 데이터를 찾지 못해 위력 60 노말 기술로 처리합니다." % missing, "warn")
@@ -528,7 +534,7 @@ class Room:
     # -- 제한 시간 --
     def _arm(self):
         """고를 차례가 새로 오면 제한 시간을 다시 건다. 방금 생긴 기록만큼 연출 시간을 더 준다."""
-        if self.phase != "battle":
+        if self.phase != "battle" or getattr(self, "practice", None):  # 연습은 제한 시간 없음
             self.deadline = None
             return
         key = (self.turn, bool(self.pending))
@@ -996,6 +1002,7 @@ class Room:
         def public(m):
             return {
                 "name": m["name"],
+                "id": m["id"],
                 "level": m["level"],
                 "types": m["types"],
                 "front": m["front"],
