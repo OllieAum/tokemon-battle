@@ -8,6 +8,7 @@ Routes:
     GET  /api/me         로그인한 사람 (아이디 = 사내 로그인 이메일, 트레이너 이름)
     GET  /api/profile    내 전적, 상대전적, 순위
     GET  /api/h2h        지금 방 상대와의 상대전적 ?code=&pid=
+    GET  /api/moves      기술 정보 ?s=slug1,slug2
     GET  /api/rooms      상대를 기다리는 방 목록
     POST /api/create     새 방 만들기 {size} -> {code}
     GET  /api/room       방 정보 ?code=
@@ -37,7 +38,11 @@ from . import engine, records, store
 app = create_app(title="tokemon-battle")
 logger.info("tokemon-battle: 전적 저장소 = {}", records.storage_name())
 
-PAGE = (Path(__file__).parent / "page.html").read_text(encoding="utf-8")
+# 상성표·성격표는 엔진 값을 그대로 화면에 넣는다 (화면 설명과 실제 대전 계산이 같도록)
+_GAME_DATA = json.dumps(
+    {"chart": engine.CHART, "types": engine.TYPES, "natures": engine.NATURES}, ensure_ascii=False, separators=(",", ":")
+)
+PAGE = (Path(__file__).parent / "page.html").read_text(encoding="utf-8").replace("/*__GAME_DATA__*/null", _GAME_DATA)
 CODE_RE = re.compile(r"^[A-Z0-9]{4}$")
 PID_RE = re.compile(r"^[0-9a-f]{16}$")
 CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 헷갈리는 0/O, 1/I 제외
@@ -155,6 +160,18 @@ def h2h(request: Request, code: str = "", pid: str = "") -> dict:
         return {"ok": True, "name": opp["name"], **records.head_to_head(me_uid, opp.get("uid", ""))}
     except Exception:  # noqa: BLE001
         return {"ok": False}
+
+
+@app.get("/api/moves")
+def moves(s: str = "") -> dict:
+    """기술 정보 ?s=slug1,slug2 (최대 200개). 준비 화면의 포켓몬 상세에 쓴다."""
+    out = {}
+    for slug in s.split(",")[:200]:
+        slug = slug.strip()
+        if engine.SLUG_RE.match(slug):
+            d = engine.MOVES.get(slug)
+            out[slug] = dict(d) if d else None  # None = 데이터 없음 (대전에서는 위력 60 노말로 처리)
+    return {"moves": out}
 
 
 @app.get("/api/rooms")

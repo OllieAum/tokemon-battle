@@ -87,6 +87,29 @@ input{border:2px solid var(--line);background:var(--panel);border-radius:10px;pa
 .inrow input.codein{text-transform:uppercase;letter-spacing:.15em;font-weight:800}
 .rooms{display:grid;gap:8px;margin-top:8px}
 .rec{display:flex;gap:18px;flex-wrap:wrap;align-items:baseline}
+.detail{margin-top:14px;border:2px solid var(--line);border-radius:14px;background:var(--panel);padding:14px 16px;box-shadow:4px 4px 0 var(--line)}
+.detail .dh{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.detail .dh img{height:72px;image-rendering:pixelated}
+.detail .dh .nm{font-size:20px;font-weight:800}
+.detail .cols2{display:grid;grid-template-columns:1fr 1.2fr;gap:18px;margin-top:12px}
+.detail h3{font-size:14px;margin:12px 0 6px;color:var(--soft)}
+.detail h3:first-child{margin-top:0}
+.mrow{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.mrow .x{font-weight:800;min-width:2.6em}
+.mv2{border:1.5px solid var(--hair);border-left:8px solid var(--c,var(--line));border-radius:10px;padding:6px 10px;margin-bottom:6px}
+.mv2 .t{display:flex;justify-content:space-between;gap:8px;font-weight:700}
+.mv2 small{display:block;color:var(--soft);font-size:12px}
+.mv2 .fx{font-size:13px;margin-top:2px}
+.stab{font-size:11px;font-weight:800;border:1.5px solid var(--accent);color:var(--accent);border-radius:6px;padding:0 5px;margin-left:4px}
+.ivt{width:100%;border-collapse:collapse;font-size:13px}
+.ivt td,.ivt th{padding:3px 4px;border-bottom:1.5px solid var(--hair);font-variant-numeric:tabular-nums}
+.ivt th{text-align:left;color:var(--soft);font-weight:700}
+.ivt .n{text-align:right}
+.ivbar{height:8px;border-radius:4px;background:var(--hair);overflow:hidden;min-width:60px}
+.ivbar i{display:block;height:100%;background:var(--accent)}
+.ivbar i.max{background:var(--hp)}
+.up{color:var(--hp-low);font-weight:800} .down{color:var(--accent);font-weight:800}
+@media (max-width:700px){.detail .cols2{grid-template-columns:1fr}}
 .rec .big{font-size:26px;font-weight:800}
 .rec .who{color:var(--soft);font-size:13px}
 .recs{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:12px}
@@ -177,6 +200,7 @@ const TYPE = {normal:['노말','#8a8a78'],fire:['불꽃','#d8612c'],water:['물'
   psychic:['에스퍼','#d8497a'],bug:['벌레','#8a9a1f'],rock:['바위','#9a8540'],ghost:['고스트','#62549a'],dragon:['드래곤','#5a48d8'],
   dark:['악','#5c4a40'],steel:['강철','#6f7f93'],fairy:['페어리','#c9679a']};
 const STATUS = {par:'마비',brn:'화상',psn:'독',tox:'맹독',slp:'잠듦',frz:'얼음'};
+const GAME = /*__GAME_DATA__*/null;  // 서버가 엔진의 상성표·성격표를 넣는다
 const CLS = {physical:'물리',special:'특수',status:'변화'};
 const iga = w => { const c = w.charCodeAt(w.length - 1); return c >= 0xAC00 && c <= 0xD7A3 ? w + ((c - 0xAC00) % 28 ? '이' : '가') : w + '이(가)'; };
 const RARITY = {common:'노말', uncommon:'고급', rare:'희귀', epic:'영웅', legendary:'전설', mythical:'환상'};
@@ -318,6 +342,8 @@ function setMons(mons){
   me.mons = mons;
   size = Math.max(1, Math.min(size || 3, mons.length || 1));
   picks = mons.slice(0, size).map((_, i) => i);
+  focusIdx = mons.length ? 0 : null;
+  loadMoves();
 }
 
 /* ---------- 불러온 팀 기억하기 (이 브라우저의 IndexedDB) ---------- */
@@ -448,6 +474,122 @@ async function showResultDelta(){
   if(r && r.ok && r.last){ endText = `레이팅 ${sign(r.last.delta)} → ${r.last.rating}점 · 상대전적 ${wld(r)}`; if(e2()) e2().textContent = endText; }
 }
 
+/* ---------- 포켓몬 상세 (마지막에 누른 포켓몬의 상성·기술·개체값) ---------- */
+let focusIdx = null;
+const moveInfo = {};  // slug -> 기술 데이터 (null = 데이터 없음)
+const STATS6 = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
+const STAT_NAME = {hp:'HP', atk:'공격', def:'방어', spa:'특수공격', spd:'특수방어', spe:'스피드', acc:'명중률', eva:'회피율'};
+const NATURE_KO = {hardy:'노력', lonely:'외로움', brave:'용감', adamant:'고집', naughty:'개구쟁이', bold:'대담', docile:'온순',
+  relaxed:'무사태평', impish:'장난꾸러기', lax:'촐랑', timid:'겁쟁이', hasty:'성급', serious:'성실', jolly:'명랑', naive:'천진난만',
+  modest:'조심', mild:'의젓', quiet:'냉정', bashful:'수줍음', rash:'덜렁', calm:'차분', gentle:'얌전', sassy:'건방', careful:'신중', quirky:'변덕'};
+const AIL_KO = {paralysis:'마비', burn:'화상', poison:'독', sleep:'잠듦', freeze:'얼음', confusion:'혼란', infatuation:'헤롱헤롱',
+  trap:'묶기', 'leech-seed':'씨뿌리기', yawn:'하품', nightmare:'악몽', 'no-type-immunity':'타입 무효 해제', 'perish-song':'멸망의노래'};
+const SELF_T = new Set(['user', 'users-field', 'user-and-allies', 'user-or-ally', 'ally']);
+const sgn = n => (n > 0 ? '+' : '') + n;
+
+function effOn(atk, defTypes){
+  let m = 1;
+  for(const t of defTypes){ const v = ((GAME && GAME.chart[atk]) || {})[t]; m *= v === undefined ? 1 : v; }
+  return m;
+}
+/* 엔진 calc_stats 와 같은 식 (노력치 없음) */
+function calcStats(m){
+  const [up, down] = (GAME && GAME.natures[m.nature]) || [null, null];
+  const out = {};
+  for(const k of STATS6){
+    const base = (m.baseStats || {})[k] || 50, iv = (m.ivs || {})[k] || 0, lv = m.level || 1;
+    const core = Math.floor((2 * base + iv) * lv / 100);
+    if(k === 'hp'){ out[k] = core + lv + 10; continue; }
+    let v = core + 5;
+    if(k === up) v = Math.floor(v * 11 / 10); else if(k === down) v = Math.floor(v * 9 / 10);
+    out[k] = Math.max(1, v);
+  }
+  return {stats: out, up, down};
+}
+function moveEffects(d){
+  const fx = [];
+  if(!d) return ['데이터 없음 (대전에서는 위력 60 노말 기술로 처리)'];
+  if(d.prio) fx.push(`우선도 ${sgn(d.prio)}`);
+  if(d.minHits) fx.push(d.minHits === d.maxHits ? `${d.minHits}회 공격` : `${d.minHits}~${d.maxHits}회 연속`);
+  if(d.ail && d.ail !== 'none'){
+    const a = AIL_KO[d.ail] || d.ail;
+    fx.push(d.ailChance ? `${d.ailChance}% 확률로 ${a}` : `${a} 상태로 만듦`);
+  }
+  if(d.sc && d.sc.length){
+    const who = SELF_T.has(d.target) || d.cat === 'damage+raise' ? '자신' : '상대';
+    const parts = d.sc.map(([st, n]) => `${STAT_NAME[st] || st} ${sgn(n)}`).join(', ');
+    fx.push(`${d.scChance ? d.scChance + '% 확률로 ' : ''}${who} ${parts}`);
+  }
+  if(d.drain > 0) fx.push(`준 피해의 ${d.drain}% 회복`);
+  if(d.drain < 0) fx.push(`반동 ${-d.drain}%`);
+  if(d.heal > 0) fx.push(`HP ${d.heal}% 회복`);
+  if(d.flinch) fx.push(`${d.flinch}% 확률로 풀죽음`);
+  if(d.crit) fx.push('급소에 맞기 쉬움');
+  return fx;
+}
+function detailHTML(){
+  const m = me.mons[focusIdx];
+  if(!m) return `<div class="detail"><p class="sub" style="margin:0">포켓몬을 누르면 상성, 기술, 개체값이 여기 나와요.</p></div>`;
+  const types = m.types || ['normal'];
+  // 방어 상성: 각 공격 타입이 이 포켓몬에게 주는 배율
+  const buckets = {};
+  for(const t of (GAME ? GAME.types : [])){ const e = effOn(t, types); if(e !== 1) (buckets[e] = buckets[e] || []).push(t); }
+  const row = (x, label) => buckets[x] ? `<div class="mrow"><span class="x">${label}</span><span class="chips">${buckets[x].map(chip).join('')}</span></div>` : '';
+  const def = [row(4, '×4'), row(2, '×2'), row(0.5, '×½'), row(0.25, '×¼'), row(0, '무효')].join('') || '<p class="sub" style="margin:0">특별한 약점·내성이 없어요.</p>';
+  // 공격 상성: 위력 있는 기술로 효과가 굉장한 타입
+  const hits = new Set();
+  for(const mv of m.moves || []){
+    const d = moveInfo[mv.slug];
+    if(d && d.cls !== 'status' && d.power) for(const t of GAME.types) if(effOn(d.type, [t]) >= 2) hits.add(t);
+  }
+  const moves = (m.moves || []).map(mv => {
+    const d = moveInfo[mv.slug];
+    if(d === undefined) return `<div class="mv2"><div class="t"><span>${esc(mv.name)}</span></div><small>불러오는 중…</small></div>`;
+    const t = d ? d.type : 'normal', stab = d && d.cls !== 'status' && types.includes(t);
+    const info = d ? [CLS[d.cls] || d.cls, d.power ? `위력 ${d.power}` : '위력 -', d.acc ? `명중 ${d.acc}` : '반드시 명중', `PP ${d.pp}`].join(' · ') : '';
+    const fx = moveEffects(d);
+    return `<div class="mv2" style="--c:${(TYPE[t] || [])[1] || '#777'}">
+      <div class="t"><span>${esc(mv.name)}${stab ? '<span class="stab" title="자기 타입 기술이라 위력 1.5배">자속</span>' : ''}</span>${chip(t)}</div>
+      ${info ? `<small>${info}</small>` : ''}${fx.length ? `<div class="fx">${esc(fx.join(' · '))}</div>` : ''}</div>`;
+  }).join('') || '<p class="sub" style="margin:0">기술이 없어요. 대전에 나갈 수 없어요.</p>';
+  const {stats, up, down} = calcStats(m);
+  const ivSum = STATS6.reduce((a, k) => a + ((m.ivs || {})[k] || 0), 0);
+  const ivRows = STATS6.map(k => {
+    const iv = (m.ivs || {})[k] || 0, mark = k === up ? '<span class="up" title="성격으로 1.1배">▲</span>' : k === down ? '<span class="down" title="성격으로 0.9배">▼</span>' : '';
+    return `<tr><th>${STAT_NAME[k]} ${mark}</th><td class="n">${(m.baseStats || {})[k] ?? '-'}</td>
+      <td><div class="ivbar"><i class="${iv === 31 ? 'max' : ''}" style="width:${iv / 31 * 100}%"></i></div></td>
+      <td class="n">${iv}${iv === 31 ? ' 최고' : ''}</td><td class="n"><b>${stats[k]}</b></td></tr>`;
+  }).join('');
+  const nat = NATURE_KO[m.nature] || m.nature || '-';
+  const natFx = up ? `${STAT_NAME[up]} ▲ ${STAT_NAME[down]} ▼` : '능력치 변화 없음';
+  const u = spriteURL(m.front);
+  return `<div class="detail" aria-live="polite">
+    <div class="dh">${u ? `<img src="${esc(u)}" alt="">` : ''}
+      <div><div class="nm">${esc(m.name)} <span class="sub" style="margin:0">Lv.${m.level}</span></div>
+        <div class="chips">${rarityTag(m)}${types.map(chip).join('')}</div>
+        <div class="sub" style="margin:4px 0 0">특성 ${esc(m.abilityName || '-')} · 성격 ${esc(nat)} (${natFx})</div></div></div>
+    <div class="cols2">
+      <div><h3>받는 피해 (방어 상성)</h3>${def}
+        <h3>기술로 약점을 찌를 수 있는 타입</h3>${hits.size ? `<div class="chips">${[...hits].map(chip).join('')}</div>` : '<p class="sub" style="margin:0">없어요.</p>'}
+        <h3>개체값 · 능력치 (Lv.${m.level})</h3>
+        <table class="ivt"><thead><tr><th>능력치</th><th class="n">종족값</th><th>개체값</th><th class="n"></th><th class="n">실제</th></tr></thead><tbody>${ivRows}</tbody></table>
+        <p class="sub" style="margin:6px 0 0">개체값 합계 ${ivSum} / 186</p></div>
+      <div><h3>기술</h3>${moves}</div>
+    </div></div>`;
+}
+/* 내 포켓몬들의 기술 정보를 한 번에 받아 둔다 */
+async function loadMoves(){
+  const need = [...new Set(me.mons.flatMap(m => (m.moves || []).map(x => x.slug)))].filter(s => !(s in moveInfo));
+  for(let i = 0; i < need.length; i += 150){
+    try{
+      const r = await call('/api/moves?s=' + encodeURIComponent(need.slice(i, i + 150).join(',')));
+      Object.assign(moveInfo, r.moves || {});
+    }catch(e){ return; }
+  }
+  const el = document.getElementById('detail');
+  if(el) el.innerHTML = detailHTML();
+}
+
 /* ---------- 준비 화면 ---------- */
 async function refreshRooms(){
   if(pid || entering) return;
@@ -512,7 +654,7 @@ function renderSetup(){
     <div class="block">
       <h2>출전할 포켓몬 ${picks.length}/${max}</h2>
       <p class="sub">누른 순서대로 나갑니다. 첫 번째가 선발이에요.</p>
-      ${me.mons.length ? `<div class="grid">${cards}</div>` : `<p class="note">출전할 수 있는 포켓몬이 없어요. PokeTokenBar에서 먼저 포켓몬을 모아 주세요.</p>`}
+      ${me.mons.length ? `<div class="grid">${cards}</div><div id="detail">${detailHTML()}</div>` : `<p class="note">출전할 수 있는 포켓몬이 없어요. PokeTokenBar에서 먼저 포켓몬을 모아 주세요.</p>`}
     </div>
     <div class="block two">
       <div class="box"><h2>방 만들기</h2>
@@ -547,6 +689,7 @@ function renderSetup(){
   app.querySelectorAll('.card').forEach(b => b.onclick = () => {
     const i = +b.dataset.i, at = picks.indexOf(i);
     if(at >= 0) picks.splice(at, 1); else if(picks.length < max) picks.push(i);
+    focusIdx = i;  // 마지막에 누른 포켓몬을 상세로 보여 준다
     renderSetup();
   });
   document.getElementById('host').onclick = () => enter(true);
