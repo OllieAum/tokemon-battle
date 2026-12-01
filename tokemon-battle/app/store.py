@@ -45,6 +45,26 @@ class MemoryBackend:
             self.set(key, value, ttl)
             return True
 
+    def hset(self, key, field, value):
+        with self._guard:
+            h = self._data.get(key)
+            d = dict(h[1]) if h and isinstance(h[1], dict) else {}
+            d[field] = value
+            self._data[key] = (time.time() + ROOM_TTL * 4, d)
+
+    def hgetall(self, key):
+        h = self._data.get(key)
+        return dict(h[1]) if h and isinstance(h[1], dict) else {}
+
+    def hdel(self, key, *fields):
+        with self._guard:
+            h = self._data.get(key)
+            if h and isinstance(h[1], dict):
+                d = dict(h[1])
+                for f in fields:
+                    d.pop(f, None)
+                self._data[key] = (h[0], d)
+
     def keys(self, prefix):
         now = time.time()
         return [k for k, (exp, _) in list(self._data.items()) if k.startswith(prefix) and exp >= now]
@@ -74,6 +94,17 @@ class RedisBackend:
 
     def set_nx(self, key, value, ttl):
         return bool(self.r.set(key, value, ex=ttl, nx=True))
+
+    def hset(self, key, field, value):
+        self.r.hset(key, field, value)
+        self.r.expire(key, ROOM_TTL * 4)
+
+    def hgetall(self, key):
+        return {(k.decode() if isinstance(k, bytes) else k): v for k, v in self.r.hgetall(key).items()}
+
+    def hdel(self, key, *fields):
+        if fields:
+            self.r.hdel(key, *fields)
 
     def keys(self, prefix):
         return [k.decode() if isinstance(k, bytes) else k for k in self.r.scan_iter(match=prefix + "*", count=200)]
@@ -142,7 +173,9 @@ def save(room):
         "names": [p["name"] for p in room.players],
         "ts": time.time(),
     }
-    b.set(_meta_key(room.code), json.dumps(meta, ensure_ascii=False).encode(), ROOM_TTL)
+    raw = json.dumps(meta, ensure_ascii=False).encode()
+    b.set(_meta_key(room.code), raw, ROOM_TTL)
+    b.hset(INDEX_KEY, room.code, raw)  # 방 목록은 이 hash 하나만 읽는다 (전체 키 SCAN 금지)
 
 
 def reserve(code):
@@ -154,6 +187,7 @@ def delete(code):
     b = backend()
     b.delete(_room_key(code))
     b.delete(_meta_key(code))
+    b.hdel(INDEX_KEY, code)
     b.delete(_ver_key(code))
     b.delete(_watch_key(code))
 
@@ -208,13 +242,37 @@ def lock(code):
     return backend().lock(PREFIX + "lock:" + code)
 
 
-def list_rooms():
-    b = backend()
-    out = []
+INDEX_KEY = PREFIX + "index"  # 방 코드 -> 목록용 요약(meta). 공용 Redis 를 SCAN 하지 않으려고 따로 모은다
+INDEX_SEEDED = PREFIX + "index:seeded"
+
+
+def _seed_index_once(b):
+    """이 hash 를 도입하기 전에 만든 방도 목록에 나오도록, 처음 한 번만 예전 meta 키를 훑어 옮긴다."""
+    if not b.set_nx(INDEX_SEEDED, b"1", ROOM_TTL * 4):
+        return
     for k in b.keys(PREFIX + "meta:"):
         raw = b.get(k)
         if raw:
-            with contextlib.suppress(Exception):
-                out.append(json.loads(raw))
+            b.hset(INDEX_KEY, k[len(PREFIX + "meta:") :], raw)
+
+
+def list_rooms():
+    b = backend()
+    _seed_index_once(b)
+    out, stale = [], []
+    now = time.time()
+    for code, raw in b.hgetall(INDEX_KEY).items():
+        try:
+            m = json.loads(raw)
+        except Exception:
+            stale.append(code)
+            continue
+        if now - m.get("ts", 0) > ROOM_TTL:  # 방 자체가 만료된 항목은 정리
+            stale.append(code)
+            continue
+        out.append(m)
+    if stale:
+        with contextlib.suppress(Exception):
+            b.hdel(INDEX_KEY, *stale)
     out.sort(key=lambda m: -m.get("ts", 0))
     return out

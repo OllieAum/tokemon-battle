@@ -78,7 +78,6 @@ input{border:2px solid var(--line);background:var(--panel);border-radius:10px;pa
 .load{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .load label.btnlike{display:inline-block;border:2px solid var(--line);background:var(--panel);border-radius:10px;padding:10px 14px;cursor:pointer;font-weight:700}
 .load label.btnlike.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
-.load button.linkish{border:none;background:none;padding:4px 2px;font-weight:600;font-size:14px;color:var(--soft);text-decoration:underline}
 .load input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
 .load input[type=file]:focus-visible + label{outline:3px solid var(--accent);outline-offset:2px}
 .how{margin:10px 0 0;padding-left:20px;color:var(--soft);font-size:14px}
@@ -291,23 +290,6 @@ async function loadFolder(list){
   source = 'picked';
   await saveTeam();
 }
-/* 폴더 접근 권한(Chrome·Edge)으로 고른 경우. 권한이 남아 있으면 다음부터 묻지 않고 바로 읽는다 */
-async function loadFromDir(dir){
-  const top = await dir.getFileHandle('companion-state.json').catch(() => null);
-  if(!top) throw new Error(NO_STATE);
-  const m = new Map([['companion-state.json', await top.getFile()]]);
-  for(const sub of ['pokemon-details-v1', 'pokemon-names-v1', 'sprites']){
-    let d = null;
-    try{ d = await dir.getDirectoryHandle(sub); }catch(e){ continue; }
-    for await (const [name, h] of d.entries()) if(h.kind === 'file') m.set(`${sub}/${name}`, await h.getFile());
-  }
-  files = m;
-  folderName = dir.name || 'PokeTokenBar';
-  await parseFiles();
-  source = 'dir';
-  await kvSet('dir', dir);
-  await saveTeam();
-}
 async function parseFiles(){
   const st0 = await readJSON('companion-state.json');
   if(!st0) throw new Error('companion-state.json 을 읽지 못했어요.');
@@ -351,7 +333,7 @@ function setMons(mons){
 }
 
 /* ---------- 불러온 팀 기억하기 (이 브라우저의 IndexedDB) ---------- */
-let source = '', savedAt = 0, dirSaved = null;
+let source = '', savedAt = 0;
 function idb(){
   return new Promise((res, rej) => {
     const r = indexedDB.open('tokemon-battle', 1);
@@ -382,14 +364,9 @@ async function saveTeam(){
   savedAt = Date.now();
   await kvSet('team', {mons: me.mons, folderName, sprites, savedAt});
 }
-/* 처음 열 때: 폴더 권한이 남아 있으면 최신으로 읽고, 아니면 저장해 둔 팀을 쓴다 */
+/* 처음 열 때: 저장해 둔 팀을 쓴다.
+   (Chrome 의 폴더 접근 권한 방식은 ~/Library/Application Support 를 "시스템 폴더"로 막아서 쓰지 않는다) */
 async function restoreTeam(){
-  dirSaved = await kvGet('dir');
-  if(dirSaved && dirSaved.queryPermission){
-    try{
-      if(await dirSaved.queryPermission({mode: 'read'}) === 'granted'){ await loadFromDir(dirSaved); return; }
-    }catch(e){}
-  }
   const c = await kvGet('team');
   if(c && Array.isArray(c.mons) && c.mons.length){
     files = new Map(Object.entries(c.sprites || {}).map(([k, v]) => ['sprites/' + k, v]));
@@ -398,25 +375,6 @@ async function restoreTeam(){
     source = 'cache';
     setMons(c.mons);
   }
-}
-async function pickFolder(){
-  let dir;
-  try{ dir = await window.showDirectoryPicker({id: 'poketokenbar', mode: 'read'}); }
-  catch(e){
-    if(e && e.name === 'AbortError') return;
-    return setErr('브라우저가 이 폴더의 접근 기억을 막았어요. "PokeTokenBar 폴더 선택"으로 고르면 팀은 기억해 둡니다.');
-  }
-  setErr(''); setBusy('포켓몬을 불러오는 중입니다…');
-  try{ await loadFromDir(dir); setBusy(''); renderSetup(); refreshRooms(); }
-  catch(err){ setBusy(''); setErr(err.message); }
-}
-async function refreshFromDir(){
-  setErr('');
-  try{
-    if(await dirSaved.requestPermission({mode: 'read'}) !== 'granted') return setErr('폴더 읽기를 허용해야 최신 포켓몬을 불러올 수 있어요.');
-    setBusy('최신 포켓몬을 불러오는 중입니다…');
-    await loadFromDir(dirSaved); setBusy(''); renderSetup();
-  }catch(err){ setBusy(''); setErr(err.message || '폴더를 다시 읽지 못했어요. 폴더를 다시 골라 주세요.'); }
 }
 function whenText(t){
   if(!t) return '';
@@ -624,7 +582,7 @@ function battlesHTML(){
     <button data-watch="${esc(r.code)}">관전</button></div>`).join('');
 }
 function roomsHTML(){
-  if(!openRooms.length) return `<p class="sub">지금 기다리는 방이 없어요. 방을 만들어 보세요.</p>`;
+  if(!openRooms.length) return `<p class="sub" style="margin:0">지금 기다리는 방이 없어요. 포켓몬을 불러온 뒤 방을 만들어 보세요.</p>`;
   return openRooms.map(r => `<div class="room"><span><b>${esc(r.code)}</b> · ${esc(r.host || '트레이너')} · ${r.size}마리 대전</span>
     <button data-code="${esc(r.code)}">들어가기</button></div>`).join('');
 }
@@ -639,7 +597,6 @@ function startWatching(c){
 function loadedText(){
   const n = me.mons.length;
   if(source === 'cache') return `${whenText(savedAt)}에 저장한 ${n}마리예요. 새로 잡은 포켓몬은 다시 읽어야 보여요.`;
-  if(source === 'dir') return `${folderName}에서 ${n}마리를 불러왔어요. 다음에도 자동으로 불러와요.`;
   return `${folderName}에서 ${n}마리를 불러왔어요. 이 브라우저가 기억해 두니 다음엔 고를 필요 없어요.`;
 }
 function renderSetup(){
@@ -658,16 +615,17 @@ function renderSetup(){
     <h1>토큰바 배틀</h1>
     <p class="sub">PokeTokenBar에서 모은 포켓몬으로 사내 동료와 턴제 대전을 합니다.</p>
     <div class="block box" id="profile">${profileHTML()}</div>
-    <div class="block"><h2>지금 대전 중 · 관전하기</h2><div class="rooms" id="battles">${battlesHTML()}</div></div>
+    <div class="block two">
+      <div><h2>들어갈 수 있는 방</h2><div class="rooms" id="rooms">${roomsHTML()}</div></div>
+      <div><h2>지금 대전 중 · 관전하기</h2><div class="rooms" id="battles">${battlesHTML()}</div></div>
+    </div>
     <div class="block">
       <h2>내 포켓몬 불러오기</h2>
       <div class="load">
         <input type="file" id="folder" webkitdirectory directory multiple>
         ${loaded ? `<span>${esc(loadedText())}</span>
-          ${source === 'cache' && dirSaved && dirSaved.requestPermission ? `<button id="refresh" class="primary">최신으로 다시 읽기</button>` : ''}
           <label for="folder" class="btnlike">다시 불러오기</label>`
         : `<label for="folder" class="btnlike primary">PokeTokenBar 폴더 선택</label>`}
-        ${window.showDirectoryPicker && source !== 'dir' ? `<button id="pick" class="linkish">폴더를 기억하고 매번 최신으로 읽기 (Chrome·Edge)</button>` : ''}
       </div>
       ${loaded ? '' : `<ol class="how">
         <li>버튼을 누르고 폴더 선택 창에서 <b>⌘ + ⇧ + G</b>를 누릅니다.</li>
@@ -696,17 +654,9 @@ function renderSetup(){
       <div class="box"><h2>코드로 들어가기</h2>
         <p class="sub">상대에게 받은 방 코드를 입력하세요.</p>
         <div class="inrow"><input id="codein" class="codein" maxlength="4" placeholder="ABCD" value="${esc(codeIn)}" aria-label="방 코드" autocomplete="off"><button id="join">들어가기</button></div></div>
-    </div>
-    <div class="block">
-      <h2>기다리는 방</h2>
-      <div class="rooms" id="rooms">${roomsHTML()}</div>
     </div>` : ''}
     <div id="busy" class="busy" role="status"><i class="spin"></i><span></span></div>
     <p id="err" class="err" role="alert"></p>`;
-  const pk = document.getElementById('pick');
-  if(pk) pk.onclick = pickFolder;
-  const rf = document.getElementById('refresh');
-  if(rf) rf.onclick = refreshFromDir;
   document.getElementById('folder').onchange = async e => {
     setErr('');
     setBusy('포켓몬을 불러오는 중입니다…');
@@ -752,7 +702,12 @@ async function pack(name){
 async function enter(asHost, joinCode){
   if(entering) return;
   setErr('');
-  if(!me.mons.length) return setErr('먼저 내 PokeTokenBar 폴더를 불러와 주세요.');
+  if(!me.mons.length){
+    if(joinCode){ codeIn = String(joinCode).toUpperCase(); }
+    const ld = document.getElementById('folder');
+    if(ld && ld.closest('.block')) ld.closest('.block').scrollIntoView({block: 'center', behavior: 'smooth'});
+    return setErr(joinCode ? `${codeIn} 방에 들어가려면 먼저 내 PokeTokenBar 폴더를 불러와 주세요. 불러오면 코드 칸에 채워 둘게요.` : '먼저 내 PokeTokenBar 폴더를 불러와 주세요.');
+  }
   if(asHost && picks.length !== size) return setErr(`${size}마리를 골라 주세요. 지금은 ${picks.length}마리예요.`);
   if(!picks.length) return setErr('출전할 포켓몬을 한 마리 이상 골라 주세요.');
   let c = '';
