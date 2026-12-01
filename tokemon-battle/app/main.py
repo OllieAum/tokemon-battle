@@ -8,6 +8,7 @@ Routes:
     GET  /api/me         로그인한 사람 (아이디 = 사내 로그인 이메일, 트레이너 이름)
     GET  /api/profile    내 전적, 상대전적, 순위
     GET  /api/h2h        지금 방 상대와의 상대전적 ?code=&pid=
+    GET  /api/ticker     전광판: 최근 일반 대전 결과
     GET  /api/moves      기술 정보 ?s=slug1,slug2
     GET  /api/rooms      상대를 기다리는 방 + 관전할 수 있는 대전 목록
     POST /api/create     새 방 만들기 {size} -> {code}
@@ -182,6 +183,16 @@ def profile(request: Request) -> dict:
     except Exception as e:  # noqa: BLE001
         logger.error("tokemon-battle: 전적 조회 실패: {}", e)
         raise Fail("전적을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.", 503) from e
+
+
+@app.get("/api/ticker")
+def ticker() -> dict:
+    """전광판: 최근 일반 대전 결과 (연습·트레이닝은 전적에 없으므로 나오지 않는다)"""
+    try:
+        return {"results": records.recent_results(15)}
+    except Exception as e:  # noqa: BLE001
+        logger.error("tokemon-battle: 전광판 조회 실패: {}", e)
+        return {"results": []}
 
 
 @app.get("/api/h2h")

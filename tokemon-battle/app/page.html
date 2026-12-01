@@ -87,6 +87,20 @@ input{border:2px solid var(--line);background:var(--panel);border-radius:10px;pa
 .rooms{display:grid;gap:8px;margin-top:8px}
 .rec{display:flex;gap:18px;flex-wrap:wrap;align-items:baseline}
 .grid > #detail{grid-column:1 / -1}
+.ticker{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:10px;height:36px;margin:0 0 14px;padding:0 12px;
+  background:var(--ink);color:var(--paper);overflow:hidden;font-size:14px;border-radius:0 0 10px 10px}
+.ticker[hidden]{display:none}
+.ticker .lbl{flex:none;font-weight:800;font-size:12px;letter-spacing:.08em;border:1.5px solid currentColor;border-radius:6px;padding:1px 7px}
+.ticker .win{flex:1;overflow:hidden;mask-image:linear-gradient(90deg,transparent,#000 24px,#000 calc(100% - 24px),transparent)}
+.ticker .track{display:inline-flex;gap:36px;white-space:nowrap;animation:tick var(--dur,40s) linear infinite;padding-left:24px}
+.ticker:hover .track{animation-play-state:paused}
+.ticker .it b{font-weight:800}
+.ticker .it .d{opacity:.75;margin-left:4px}
+.ticker .it .up{color:var(--hp);font-weight:800;filter:brightness(1.25)}
+.ticker.new{animation:tickflash 1s ease-in-out 3}
+@keyframes tick{to{transform:translateX(-50%)}}
+@keyframes tickflash{50%{background:var(--accent)}}
+@media (prefers-reduced-motion:reduce){.ticker .track{animation:none;overflow-x:auto}.ticker.new{animation:none}}
 .tabs{display:flex;gap:4px;border-bottom:2px solid var(--line);margin:18px 0 4px;flex-wrap:wrap}
 .tabs button{border:2px solid transparent;border-bottom:none;border-radius:10px 10px 0 0;background:none;padding:9px 16px;font-weight:700;color:var(--soft);margin-bottom:-2px}
 .tabs button[aria-selected="true"]{border-color:var(--line);background:var(--panel);color:var(--ink)}
@@ -244,6 +258,7 @@ input{border:2px solid var(--line);background:var(--panel);border-radius:10px;pa
 </style>
 </head>
 <body>
+<div id="ticker" class="ticker" aria-label="최근 대전 결과" hidden></div>
 <main id="app"></main>
 <script>
 const app = document.getElementById('app');
@@ -904,6 +919,26 @@ function monSrc(m, back){
   if(p) return img(p);
   if(m.id != null && files){ const u = spriteURL(`${m.id}-a.gif`) || spriteURL(`${m.id}-s.png`); if(u) return u; }
   return placeholder(m);
+}
+
+/* ---------- 전광판: 최근 일반 대전 결과 (화면이 바뀌어도 맨 위에 계속) ---------- */
+let tickerTop = null;
+function tickerItem(x){
+  if(x.draw) return `<span class="it"><b>${esc(x.winner)}</b> vs <b>${esc(x.loser)}</b> 무승부</span>`;
+  return `<span class="it"><b>${esc(x.winner)}</b> 님이 <b>${esc(x.loser)}</b> 님을 이겼어요${x.forfeit ? ' (기권승)' : ''}<span class="d">${x.delta ? `<span class="up">+${x.delta}</span> → ${x.rating}점` : ''}</span></span>`;
+}
+async function loadTicker(){
+  if(document.hidden) return;
+  let res;
+  try{ res = (await call('/api/ticker')).results || []; }catch(e){ return; }
+  const el = document.getElementById('ticker'); if(!el) return;
+  if(!res.length){ el.hidden = true; return; }
+  const items = res.map(tickerItem).join('');
+  // 끊김 없이 돌도록 같은 내용을 두 번 이어 붙이고 절반만큼 흘린다. 길이에 맞춰 속도를 일정하게
+  el.innerHTML = `<span class="lbl">최근 대전</span><div class="win"><div class="track" style="--dur:${Math.max(20, res.length * 6)}s">${items}${items}</div></div>`;
+  el.hidden = false;
+  if(tickerTop !== null && res[0].id > tickerTop){ el.classList.remove('new'); void el.offsetWidth; el.classList.add('new'); }
+  tickerTop = res[0].id;
 }
 
 /* ---------- 연습 모드: 체육관 ---------- */
@@ -1610,6 +1645,7 @@ async function pump(){
   try{ const info = await call('/api/me'); trainer = info.trainer || ''; myId = info.id || ''; me.teamMax = info.teamMax || 6; }
   catch(e){ app.innerHTML = `<h1>토큰바 배틀</h1><p class="note">${esc(e.message)}</p>`; return; }
   roomsTimer = setInterval(() => { if(!pid && !document.hidden) refreshRooms(); }, 5000);
+  loadTicker(); setInterval(loadTicker, 15000);
   let resume = null;
   try{ resume = JSON.parse(sessionStorage.getItem('tbb') || 'null'); }catch(e){}
   if(resume && resume.watch && resume.code){
