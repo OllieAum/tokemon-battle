@@ -460,7 +460,7 @@ async function loadProfile(){
   try{ prof = await call('/api/profile'); }catch(e){ prof = {error: e.message}; }
   const el = document.getElementById('profile');
   if(el) el.innerHTML = profileHTML();
-  loadGyms();
+  loadGyms(); loadEvs();
 }
 const sign = n => (n > 0 ? '+' : '') + n;
 let h2hStartId = null;  // 대전 시작 때 본 마지막 대전 id. 끝난 뒤 이보다 새 기록이 이번 판이다
@@ -604,8 +604,8 @@ function calcStats(m){
   const [up, down] = (GAME && GAME.natures[m.nature]) || [null, null];
   const out = {};
   for(const k of STATS6){
-    const base = (m.baseStats || {})[k] || 50, iv = (m.ivs || {})[k] || 0, lv = m.level || 1;
-    const core = Math.floor((2 * base + iv) * lv / 100);
+    const base = (m.baseStats || {})[k] || 50, iv = (m.ivs || {})[k] || 0, lv = m.level || 1, ev = evsOf(m)[k] || 0;
+    const core = Math.floor((2 * base + iv + Math.floor(ev / 4)) * lv / 100);
     if(k === 'hp'){ out[k] = core + lv + 10; continue; }
     let v = core + 5;
     if(k === up) v = Math.floor(v * 11 / 10); else if(k === down) v = Math.floor(v * 9 / 10);
@@ -665,7 +665,7 @@ function detailHTML(){
     const iv = (m.ivs || {})[k] || 0, mark = k === up ? '<span class="up" title="성격으로 1.1배">▲</span>' : k === down ? '<span class="down" title="성격으로 0.9배">▼</span>' : '';
     return `<tr><th>${STAT_NAME[k]} ${mark}</th><td class="n">${(m.baseStats || {})[k] ?? '-'}</td>
       <td><div class="ivbar"><i class="${iv === 31 ? 'max' : ''}" style="width:${iv / 31 * 100}%"></i></div></td>
-      <td class="n">${iv}${iv === 31 ? ' 최고' : ''}</td><td class="n"><b>${stats[k]}</b></td></tr>`;
+      <td class="n">${iv}${iv === 31 ? ' 최고' : ''}</td><td class="n">${evsOf(m)[k] || 0}</td><td class="n"><b>${stats[k]}</b></td></tr>`;
   }).join('');
   const nat = NATURE_KO[m.nature] || m.nature || '-';
   const natFx = up ? `${STAT_NAME[up]} ▲ ${STAT_NAME[down]} ▼` : '능력치 변화 없음';
@@ -681,8 +681,8 @@ function detailHTML(){
       <div><h3>받는 피해 (방어 상성)</h3>${def}
         <h3>기술로 약점을 찌를 수 있는 타입</h3>${hits.size ? `<div class="chips">${[...hits].map(chip).join('')}</div>` : '<p class="sub" style="margin:0">없어요.</p>'}
         <h3>개체값 · 능력치 (Lv.${m.level})</h3>
-        <table class="ivt"><thead><tr><th>능력치</th><th class="n">종족값</th><th>개체값</th><th class="n"></th><th class="n">실제</th></tr></thead><tbody>${ivRows}</tbody></table>
-        <p class="sub" style="margin:6px 0 0">개체값 합계 ${ivSum} / 186</p></div>
+        <table class="ivt"><thead><tr><th>능력치</th><th class="n">종족값</th><th>개체값</th><th class="n"></th><th class="n" title="트레이닝으로 얻는 노력값 (능력치마다 최대 252)">노력값</th><th class="n">실제</th></tr></thead><tbody>${ivRows}</tbody></table>
+        <p class="sub" style="margin:6px 0 0">개체값 합계 ${ivSum} / 186 · 노력값 합계 ${evTotal(evsOf(m))} / 510 (트레이닝으로 올려요)</p></div>
       <div><h3>기술</h3>${moves}</div>
     </div></div>`;
 }
@@ -781,6 +781,9 @@ function renderSetup(){
     </div>` : ''}`;
   }else if(tab === 'practice'){
     body = `<div class="block">${stripHTML()}</div>
+    <div class="block box"><h2>트레이닝</h2>
+      <p class="sub">무작위 타입의 야생 포켓몬 4마리 중 3마리와 싸워요. 이기면 대전에 나간 내 포켓몬이 쓰러뜨린 포켓몬의 노력값을 얻고(원래 값의 ${4}배), 노력값은 모든 대전의 능력치에 반영돼요. 한 능력치 최대 252, 합계 최대 510.</p>
+      <button id="training" class="primary">트레이닝 시작</button></div>
     <div class="block"><h2>체육관</h2>
       <p class="sub">AI 관장과 겨뤄 이기면 뱃지를 얻어요. 앞 체육관 뱃지가 있어야 다음 체육관이 열려요. 양쪽 모두 Lv.${(gymsData && gymsData.level) || 50}로 맞춰 싸우고, 제한 시간이 없고, 전적·레이팅에는 남지 않아요.</p>
       <div id="boostline">${boostLine()}</div>
@@ -836,6 +839,7 @@ function renderSetup(){
   const ho = document.getElementById('host'); if(ho) ho.onclick = () => enter(true);
   const jo = document.getElementById('join'); if(jo) jo.onclick = () => enter(false);
   bindRooms(); bindGyms();
+  const tr = document.getElementById('training'); if(tr) tr.onclick = startTraining;
   if(tab === 'mons' && loaded){ bindCards(); bindTools(); placeDetail(); }
 }
 function bindCards(){
@@ -903,7 +907,13 @@ function monSrc(m, back){
 }
 
 /* ---------- 연습 모드: 체육관 ---------- */
-let gymsData = null;
+let gymsData = null, evsData = {};
+async function loadEvs(){
+  try{ evsData = (await call('/api/evs')).evs || {}; }catch(e){ return; }
+  const dt = document.getElementById('detail'); if(dt && tab === 'mons'){ dt.innerHTML = detailHTML(); bindCards(); }
+}
+const evsOf = m => evsData[String(m.uid != null ? m.uid : '')] || {};
+const evTotal = e => STATS6.reduce((a, k) => a + (e[k] || 0), 0);
 async function loadGyms(){
   try{ gymsData = await call('/api/gyms'); }catch(e){ gymsData = {error: e.message}; }
   const el = document.getElementById('gyms'); if(el){ el.innerHTML = gymsHTML(); bindGyms(); }
@@ -934,6 +944,18 @@ function gymsHTML(){
     </div>`).join('')}</div>`;
 }
 function bindGyms(){ app.querySelectorAll('[data-gym]').forEach(b => b.onclick = () => startPractice(+b.dataset.gym)); }
+async function startTraining(){
+  if(entering) return;
+  setErr('');
+  if(me.mons.length < BRING_MIN) return setErr(`포켓몬이 ${BRING_MIN}마리 이상 있어야 트레이닝할 수 있어요.`);
+  if(picks.length !== bringN()) return setErr(`데려갈 포켓몬 ${bringN()}마리를 골라 주세요. 지금은 ${picks.length}마리예요.`);
+  try{ localStorage.setItem('tbb-tab', 'practice'); }catch(e){} tab = 'practice';
+  setBusy('야생 포켓몬을 찾는 중입니다…');
+  try{
+    const r = await call('/api/training', {name: trainer, team: await packTeam()}, 30000);
+    code = r.code; pid = r.pid; save(); entering = false; startPolling();
+  }catch(e){ setBusy(''); setErr(e.message); }
+}
 async function startPractice(no){
   if(entering) return;
   setErr('');
@@ -1127,7 +1149,7 @@ function renderSelect(){
         <div class="selbar"><button id="confirm" class="primary" ${!locked && order.length === n ? '' : 'disabled'}>${locked ? '상대를 기다리는 중…' : `이 ${n}마리로 확정`}</button>
           ${locked ? '' : `<span class="sub" style="margin:0">시간 안에 고르지 않으면 앞의 ${n}마리가 자동으로 나가요.</span>`}</div></div>`;
   }
-  app.innerHTML = `<div class="bar"><span><span class="t">${watching ? '관전 · ' : ''}${st.practice ? '연습 · ' : ''}팀 공개</span><span class="h2h">${esc((st.names || []).join(' vs '))}</span><span class="h2h" id="watchers"></span></span>
+  app.innerHTML = `<div class="bar"><span><span class="t">${watching ? '관전 · ' : ''}${st.practice ? (st.practice.kind === 'training' ? '트레이닝 · ' : '연습 · ') : ''}팀 공개</span><span class="h2h">${esc((st.names || []).join(' vs '))}</span><span class="h2h" id="watchers"></span></span>
       <button id="quit">${watching ? '관전 그만하기' : st.practice ? '나가기' : '나가기 (기권패)'}</button></div>
     <div class="timer" id="timer"><div class="tbar"><i></i></div><span></span></div>
     ${body}<p id="err" class="err" role="alert"></p>`;
@@ -1162,7 +1184,7 @@ function buildBattle(){
   const head = watching
     ? `<span><span class="t">관전</span><span class="h2h">${esc((st.names || []).join(' vs '))} · <span id="turn">토큰바 배틀</span></span><span class="h2h" id="watchers"></span></span><button id="quit">관전 그만하기</button>`
     : st.practice
-    ? `<span><span class="t" id="turn">토큰바 배틀</span><span class="h2h">연습 · ${esc(st.practice.leader)} 관장 · ${esc(st.practice.badge)}</span></span><button id="quit">나가기</button>`
+    ? `<span><span class="t" id="turn">토큰바 배틀</span><span class="h2h">${st.practice.kind === 'training' ? `트레이닝 · 야생 ${esc((TYPE[st.practice.type] || [st.practice.type])[0])} 타입` : `연습 · ${esc(st.practice.leader)} 관장 · ${esc(st.practice.badge)}`}</span></span><button id="quit">나가기</button>`
     : `<span><span class="t" id="turn">토큰바 배틀</span><span class="h2h" id="h2h">${esc(h2hText)}</span><span class="h2h" id="watchers"></span></span><button id="quit">방 비우고 나가기</button>`;
   app.innerHTML = `<div class="bar">${head}</div>
     <div class="field" id="field">
@@ -1234,6 +1256,19 @@ function renderControls(waiting){
     return;
   }
   const s = st, you = s.you, mine = you.team[you.active];
+  if(s.phase === 'ended' && !playing && s.practice && s.practice.kind === 'training'){
+    const pr = s.practice, win = s.winner === 'you', res = pr.evResult || [];
+    const line = x => {
+      const g = Object.entries(x.gained || {}).map(([k, v]) => `${STAT_NAME[k]} +${v}`).join(', ');
+      return `<li><b>${esc(x.name)}</b> ${g || '더 올릴 수 없어요 (최대치)'} <span class="sub" style="margin:0">· 노력값 합계 ${evTotal(x.evs || {})}/510</span></li>`;
+    };
+    el.innerHTML = `<p class="result">${win ? '이겼다!' : s.winner === 'draw' ? '무승부' : '졌다…'}</p>
+      ${win ? (res.length ? `<p class="prompt">노력값을 얻었어요</p><ul class="how" style="color:var(--ink)">${res.map(line).join('')}</ul>` : `<p class="sub">노력값을 받을 포켓몬이 없어요.</p>`)
+        : `<p class="sub">야생 포켓몬에게 졌어요. 노력값은 이겨야 얻어요.</p>`}
+      <button id="again" class="primary">연습 모드로 돌아가기</button>`;
+    document.getElementById('again').onclick = quit;
+    return;
+  }
   if(s.phase === 'ended' && !playing && s.practice){
     const pr = s.practice, win = s.winner === 'you';
     el.innerHTML = `<p class="result">${win ? '이겼다!' : s.winner === 'draw' ? '무승부' : '졌다…'}</p>
