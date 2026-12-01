@@ -1,0 +1,347 @@
+"""tokemon-battle - PokeTokenBar 포켓몬으로 사내 동료와 턴제 대전.
+
+화면 하나(page.html)가 내 PokeTokenBar 폴더를 브라우저에서 읽어 팀을 만들고,
+이 서버의 방에 들어가 대전한다. 배틀 규칙은 engine.py, 방 저장은 store.py.
+
+Routes:
+    GET  /               대전 화면
+    GET  /api/me         로그인한 사람 (아이디 = 사내 로그인 이메일, 트레이너 이름)
+    GET  /api/profile    내 전적, 상대전적, 순위
+    GET  /api/h2h        지금 방 상대와의 상대전적 ?code=&pid=
+    GET  /api/moves      기술 정보 ?s=slug1,slug2
+    GET  /api/rooms      상대를 기다리는 방 + 관전할 수 있는 대전 목록
+    POST /api/create     새 방 만들기 {size} -> {code}
+    GET  /api/room       방 정보 ?code=
+    POST /api/join       방에 들어가기 {code, name, team} -> {pid}
+    GET  /api/state      대전 상태 ?code=&pid=&v=&l=
+    GET  /api/watch      관전 ?code=&v=&l=&w=  (공개 정보만)
+    POST /api/choose     팀 공개 후 싸울 3마리 고르기 {code, pid, picks}
+    POST /api/action     기술/교체 고르기 {code, pid, kind, index}
+    POST /api/leave      방 비우고 나가기 {code, pid} (대전 중이면 기권패)
+    GET  /rs/{key}       참가자가 보낸 스프라이트
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import secrets
+import time
+from pathlib import Path
+
+from fastapi import Request
+from loguru import logger
+from fastapi.responses import HTMLResponse, JSONResponse, Response
+from modules.app_factory import create_app
+from starlette.concurrency import run_in_threadpool
+
+from . import engine, records, store
+
+app = create_app(title="tokemon-battle")
+logger.info("tokemon-battle: 전적 저장소 = {}", records.storage_name())
+
+# 상성표·성격표는 엔진 값을 그대로 화면에 넣는다 (화면 설명과 실제 대전 계산이 같도록)
+_GAME_DATA = json.dumps(
+    {"chart": engine.CHART, "types": engine.TYPES, "natures": engine.NATURES}, ensure_ascii=False, separators=(",", ":")
+)
+PAGE = (Path(__file__).parent / "page.html").read_text(encoding="utf-8").replace("/*__GAME_DATA__*/null", _GAME_DATA)
+CODE_RE = re.compile(r"^[A-Z0-9]{4}$")
+PID_RE = re.compile(r"^[0-9a-f]{16}$")
+CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 헷갈리는 0/O, 1/I 제외
+MAX_BODY = 20_000_000
+
+
+class Fail(Exception):
+    def __init__(self, msg, code=400):
+        super().__init__(msg)
+        self.status = code
+
+
+@app.exception_handler(Fail)
+async def _fail(_request: Request, exc: Fail) -> JSONResponse:
+    return JSONResponse({"error": str(exc)}, status_code=exc.status)
+
+
+def _code(v) -> str:
+    code = str(v or "").strip().upper()
+    if not CODE_RE.match(code):
+        raise Fail("방 코드는 영문·숫자 4자리예요.")
+    return code
+
+
+async def _body(request: Request) -> dict:
+    raw = await request.body()
+    if len(raw) > MAX_BODY:
+        raise Fail("보내는 데이터가 너무 커요.")
+    try:
+        body = json.loads(raw.decode("utf-8") or "{}")
+    except Exception as e:
+        raise Fail("잘못된 요청이에요.") from e
+    if not isinstance(body, dict):
+        raise Fail("잘못된 요청이에요.")
+    return body
+
+
+def _mutate(code: str, fn):
+    """방을 잠그고 꺼내서 fn(room) 을 실행한 뒤 다시 넣는다."""
+    with store.lock(code):
+        room = store.load(code)
+        if room is None:
+            raise Fail("방을 찾지 못했어요. 코드를 확인하거나 새로 만들어 주세요.", 404)
+        try:
+            result = fn(room)
+        except ValueError as e:
+            raise Fail(str(e)) from e
+        if room.phase == "ended":
+            _record(room, "finish")
+        store.save(room)
+        return result
+
+
+def _record(room, reason: str) -> None:
+    """끝난 대전을 전적에 한 번만 남긴다. 저장이 실패해도 대전 화면은 계속 돈다."""
+    if getattr(room, "recorded", False) or len(room.players) != 2:
+        return
+    room.recorded = True
+    p1, p2 = (p.get("uid", "") for p in room.players)
+    winner = None if room.winner in (None, "draw") else room.players[room.winner].get("uid", "")
+    try:
+        records.record_match(p1, p2, winner, room.size, room.turn, reason)
+    except Exception as e:  # noqa: BLE001
+        logger.error("tokemon-battle: 전적 저장 실패 {}: {}", room.code, e)
+
+
+def _uid(request: Request) -> str:
+    user = getattr(request.state, "user", None)
+    return (getattr(user, "email", "") or "").strip().lower() if user is not None else ""
+
+
+def _login_name(request: Request) -> str:
+    user = getattr(request.state, "user", None)
+    if user is None:
+        return ""
+    return (getattr(user, "username", "") or getattr(user, "email", "").split("@")[0] or "").strip()[:12]
+
+
+@app.get("/", response_class=HTMLResponse)
+def index() -> HTMLResponse:
+    return HTMLResponse(PAGE, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/me")
+def me(request: Request) -> dict:
+    uid = _uid(request)
+    try:
+        name = records.name_of(uid, _login_name(request)) if uid else _login_name(request)
+    except Exception:  # noqa: BLE001 - 전적 저장소가 잠깐 안 돼도 화면은 뜬다
+        name = _login_name(request)
+    return {"trainer": name[:12], "id": uid, "teamMax": engine.TEAM_MAX, "limit": engine.TURN_SECONDS}
+
+
+@app.get("/api/profile")
+def profile(request: Request) -> dict:
+    uid = _uid(request)
+    try:
+        return records.profile(uid)
+    except Exception as e:  # noqa: BLE001
+        logger.error("tokemon-battle: 전적 조회 실패: {}", e)
+        raise Fail("전적을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.", 503) from e
+
+
+@app.get("/api/h2h")
+def h2h(request: Request, code: str = "", pid: str = "") -> dict:
+    """지금 방 상대와의 상대전적. 상대 아이디는 화면에 보내지 않고 서버에서만 쓴다."""
+    room = store.load(_code(code))
+    seat = room.seat_of(pid) if room else None
+    if room is None or seat is None or len(room.players) != 2:
+        return {"ok": False}
+    me_uid, opp = room.players[seat].get("uid", ""), room.players[1 - seat]
+    if not me_uid or me_uid != _uid(request) or me_uid == opp.get("uid"):
+        return {"ok": False, "same": me_uid == opp.get("uid")}
+    try:
+        return {"ok": True, "name": opp["name"], **records.head_to_head(me_uid, opp.get("uid", ""))}
+    except Exception:  # noqa: BLE001
+        return {"ok": False}
+
+
+@app.get("/api/moves")
+def moves(s: str = "") -> dict:
+    """기술 정보 ?s=slug1,slug2 (최대 200개). 준비 화면의 포켓몬 상세에 쓴다."""
+    out = {}
+    for slug in s.split(",")[:200]:
+        slug = slug.strip()
+        if engine.SLUG_RE.match(slug):
+            d = engine.MOVES.get(slug)
+            out[slug] = dict(d) if d else None  # None = 데이터 없음 (대전에서는 위력 60 노말로 처리)
+    return {"moves": out}
+
+
+@app.get("/api/rooms")
+def rooms() -> dict:
+    metas = store.list_rooms()
+    now = time.time()
+    out = [
+        {"code": m["code"], "size": m["size"], "host": (m.get("names") or [""])[0]}
+        for m in metas
+        if m.get("phase") == "waiting" and len(m.get("names") or []) == 1 and now - m.get("ts", 0) < 3600
+    ]
+    # 관전할 수 있는 대전: 진행 중이고 최근 5분 안에 움직임이 있던 방
+    battles = [
+        {"code": m["code"], "size": m["size"], "names": m.get("names") or [], "turn": m.get("turn", 0)}
+        for m in metas
+        if m.get("phase") in ("select", "loading", "battle")
+        and len(m.get("names") or []) == 2
+        and now - m.get("ts", 0) < 300
+    ]
+    return {"rooms": out[:30], "battles": battles[:30]}
+
+
+@app.post("/api/create")
+async def create(request: Request) -> dict:
+    body = await _body(request)
+    size = engine.clamp_int(body.get("size"), 1, engine.TEAM_MAX, 3)
+    return await run_in_threadpool(_create_room, size)
+
+
+def _create_room(size: int) -> dict:
+    for _ in range(20):
+        code = "".join(secrets.choice(CODE_CHARS) for _ in range(4))
+        if store.reserve(code):
+            break
+    else:
+        raise Fail("방 코드를 만들지 못했어요. 다시 시도해 주세요.", 503)
+    with store.lock(code):
+        store.save(engine.Room(code, size))
+    return {"code": code}
+
+
+@app.get("/api/room")
+def room_info(code: str = "") -> dict:
+    room = store.load(_code(code))
+    if room is None:
+        raise Fail("방을 찾지 못했어요. 코드를 확인해 주세요.", 404)
+    return {"code": room.code, "phase": room.phase, "size": room.size, "names": [p["name"] for p in room.players]}
+
+
+@app.post("/api/join")
+async def join(request: Request) -> dict:
+    body = await _body(request)
+    code = _code(body.get("code"))
+    uid, name = _uid(request), (str(body.get("name") or "").strip() or _login_name(request))[:12]
+    pid = await run_in_threadpool(_mutate, code, lambda room: room.join(name, body.get("team"), uid))
+    try:
+        await run_in_threadpool(records.set_name, uid, name)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("tokemon-battle: 이름 저장 실패: {}", e)
+    return {"pid": pid, "code": code}
+
+
+@app.get("/api/state")
+def state(code: str = "", pid: str = "", v: int = 0, l: int = -1) -> dict:  # noqa: E741
+    code = _code(code)
+    if not PID_RE.match(pid or ""):
+        return {"gone": True}
+    v = engine.clamp_int(v, 0, 10**9, 0)
+    since = engine.clamp_int(l, -1, 10**9, -1)
+    ver = store.version(code)
+    if ver is None:
+        return {"gone": True}
+    deadline = ver.get("deadline")
+    expired = bool(deadline) and time.time() >= deadline
+    if ver.get("v") == v and not expired:
+        # 바뀐 게 없으면 방을 꺼내지 않는다. 남은 시간만 알려 준다 (참가자 확인은 다음 변경 때 view 에서)
+        left = max(0.0, deadline - time.time()) if deadline else None
+        return {"same": True, "v": v, "left": left, "watchers": store.watchers(code)}
+    room = _load_ticked(code)
+    if room is None:
+        return {"gone": True}
+    return dict(room.view(pid, v, since), watchers=store.watchers(code))
+
+
+def _load_ticked(code: str):
+    """방을 꺼낸다. 제한 시간이 지났으면 대신 골라 준다 (원본의 백그라운드 ticker 역할)."""
+    room = store.load(code)
+    if room is not None and room.phase in ("battle", "select") and room.deadline and time.time() >= room.deadline:
+
+        def tick(r):
+            r.tick()
+            return r
+
+        try:
+            room = _mutate(code, tick)
+        except Fail:
+            pass
+    return room
+
+
+@app.get("/api/watch")
+def watch(code: str = "", v: int = 0, l: int = -1, w: str = "") -> dict:  # noqa: E741
+    """관전. pid 없이 누구나 볼 수 있고, 공개 정보만 받는다. w 는 관전자 화면이 만든 임의 id (관전 인원 세기용)."""
+    code = _code(code)
+    v = engine.clamp_int(v, 0, 10**9, 0)
+    since = engine.clamp_int(l, -1, 10**9, -1)
+    if re.match(r"^[0-9a-f]{16}$", w or ""):
+        store.watch_ping(code, w)
+    ver = store.version(code)
+    if ver is None:
+        return {"gone": True}
+    deadline = ver.get("deadline")
+    if ver.get("v") == v:
+        left = max(0.0, deadline - time.time()) if deadline else None
+        return {"same": True, "v": v, "left": left, "watchers": store.watchers(code)}
+    # 관전자는 제한 시간 자동 선택(tick)을 일으키지 않는다. 선수들이 자리를 비웠을 때
+    # 관전자의 조회만으로 대전이 자동으로 끝까지 진행돼 전적·레이팅에 남는 일을 막는다.
+    room = store.load(code)
+    if room is None:
+        return {"gone": True}
+    return dict(room.spectate(v, since), watchers=store.watchers(code))
+
+
+@app.post("/api/action")
+async def action(request: Request) -> dict:
+    body = await _body(request)
+    code = _code(body.get("code"))
+    await run_in_threadpool(
+        _mutate, code, lambda room: room.action(body.get("pid"), body.get("kind"), body.get("index"))
+    )
+    return {"ok": True}
+
+
+@app.post("/api/choose")
+async def choose(request: Request) -> dict:
+    """팀 공개 후 싸울 3마리 고르기 {code, pid, picks: [데려온 포켓몬 번호 3개, 첫 번째가 선발]}"""
+    body = await _body(request)
+    code = _code(body.get("code"))
+    await run_in_threadpool(_mutate, code, lambda room: room.choose(body.get("pid"), body.get("picks")))
+    return {"ok": True}
+
+
+@app.post("/api/leave")
+async def leave(request: Request) -> dict:
+    body = await _body(request)
+    code = _code(body.get("code"))
+    await run_in_threadpool(_leave_room, code, body.get("pid"))
+    return {"ok": True}
+
+
+def _leave_room(code: str, pid) -> None:
+    with store.lock(code):
+        room = store.load(code)
+        seat = room.seat_of(pid) if room is not None else None
+        if seat is None:
+            return
+        if room.phase in ("select", "battle") and len(room.players) == 2:
+            room.winner = 1 - seat  # 팀 공개 뒤나 대전 중에 나가면 기권패 (상대 팀 보고 도망가기 방지)
+            _record(room, "forfeit")
+        store.delete(code)
+
+
+@app.get("/rs/{key}")
+def sprite(key: str) -> Response:
+    if not re.match(r"^[0-9a-f]{16}$", key):
+        return Response(status_code=404)
+    item = store.sprite(key)
+    if not item:
+        return Response(status_code=404)
+    mime, raw = item
+    return Response(raw, media_type=mime, headers={"Cache-Control": "private, max-age=3600"})

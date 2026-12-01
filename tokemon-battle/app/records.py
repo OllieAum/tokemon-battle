@@ -1,0 +1,292 @@
+"""전적 저장 - 사내 로그인 이메일을 고정 아이디로 쓰고, 끝난 대전을 한 줄씩 남긴다.
+
+저장소
+- playdb(PLAYDB_DATABASE_ID·PLAYDB_TOKEN 설정 시): 재배포해도 남는 MySQL. 정식 저장소.
+- 그 외: store 의 Redis(로컬은 메모리). playdb 를 붙이기 전까지 쓰는 임시 저장소.
+
+playdb 테이블 (테이블 생성 API 로 한 번 만든다. README 참고)
+- players(id, uid UNIQUE, name, updated_at)            uid = 로그인 이메일, name = 트레이너 이름
+- matches(id, created_at, p1, p2, winner, size, turns, reason)   winner 가 NULL 이면 무승부
+
+승패·상대전적·레이팅·순위는 matches 만 보고 계산한다. 따로 세는 숫자가 없어서 어긋날 일이 없다.
+레이팅은 Elo: 모두 1000점에서 시작, K=32, 대전 순서대로 다시 계산한다.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+
+from loguru import logger
+from modules.config import get_settings
+
+from . import store
+
+KV_TTL = 10 * 365 * 24 * 3600
+CACHE_SEC = 5.0
+
+
+def _use_playdb() -> bool:
+    s = get_settings()
+    return bool(s.playdb_database_id and s.playdb_token)
+
+
+# ----------------------------------------------------------------------------
+# 저장소 두 가지
+# ----------------------------------------------------------------------------
+class PlaydbRecords:
+    def _client(self):
+        from modules.clients.playdb import create_playdb_client
+
+        return create_playdb_client()
+
+    def add_match(self, m: dict) -> None:
+        with self._client() as pdb:
+            pdb.insert_row("matches", m)
+
+    def matches(self) -> list[dict]:
+        out, last = [], 0
+        with self._client() as pdb:
+            while True:  # 한 번에 1,000행까지라 id 순서로 나눠 받는다
+                res = pdb.query(
+                    "SELECT id, p1, p2, winner, created_at FROM matches WHERE id > %s ORDER BY id LIMIT 1000", [last]
+                )
+                rows = res.records
+                out.extend(rows)
+                if not res.truncated or not rows:
+                    return out
+                last = rows[-1]["id"]
+
+    def names(self) -> dict[str, str]:
+        with self._client() as pdb:
+            return {r["uid"]: r["name"] for r in pdb.query("SELECT uid, name FROM players LIMIT 1000").records}
+
+    def set_name(self, uid: str, name: str) -> None:
+        with self._client() as pdb:
+            n = pdb.query("UPDATE players SET name = %s, updated_at = NOW() WHERE uid = %s", [name, uid])
+            if not n.affected_rows:  # 바뀐 행이 없으면 (처음이거나 같은 이름) 있는지 보고 없으면 넣는다
+                exists = pdb.query("SELECT id FROM players WHERE uid = %s", [uid]).records
+                if not exists:
+                    pdb.insert_row("players", {"uid": uid, "name": name})
+
+
+class KVRecords:
+    """playdb 를 붙이기 전 임시 저장소. 대전 기록 전체를 JSON 하나로 둔다."""
+
+    M_KEY = store.PREFIX + "rec:matches"
+    N_KEY = store.PREFIX + "rec:names"
+
+    def _get(self, key, default):
+        raw = store.backend().get(key)
+        return json.loads(raw) if raw else default
+
+    def add_match(self, m: dict) -> None:
+        with store.backend().lock(store.PREFIX + "lock:rec"):
+            rows = self._get(self.M_KEY, [])
+            rows.append(dict(m, id=len(rows) + 1, created_at=time.strftime("%Y-%m-%d %H:%M:%S")))
+            store.backend().set(self.M_KEY, json.dumps(rows, ensure_ascii=False).encode(), KV_TTL)
+
+    def matches(self) -> list[dict]:
+        return self._get(self.M_KEY, [])
+
+    def names(self) -> dict[str, str]:
+        return self._get(self.N_KEY, {})
+
+    def set_name(self, uid: str, name: str) -> None:
+        with store.backend().lock(store.PREFIX + "lock:rec"):
+            names = self._get(self.N_KEY, {})
+            names[uid] = name
+            store.backend().set(self.N_KEY, json.dumps(names, ensure_ascii=False).encode(), KV_TTL)
+
+
+def backend():
+    return PlaydbRecords() if _use_playdb() else KVRecords()
+
+
+def storage_name() -> str:
+    return "playdb" if _use_playdb() else "임시(Redis)"
+
+
+# ----------------------------------------------------------------------------
+# 읽기 (짧게 캐시)
+# ----------------------------------------------------------------------------
+_cache: dict[str, tuple[float, object]] = {}
+_cache_lock = threading.Lock()
+
+
+def _cached(key, fn):
+    now = time.time()
+    with _cache_lock:
+        hit = _cache.get(key)
+        if hit and now - hit[0] < CACHE_SEC:
+            return hit[1]
+    val = fn()
+    with _cache_lock:
+        _cache[key] = (now, val)
+    return val
+
+
+def _invalidate():
+    with _cache_lock:
+        _cache.clear()
+
+
+def all_matches() -> list[dict]:
+    return _cached("matches", lambda: backend().matches())
+
+
+def all_names() -> dict[str, str]:
+    return _cached("names", lambda: backend().names())
+
+
+def name_of(uid: str, fallback: str = "") -> str:
+    return all_names().get(uid) or fallback or uid.split("@")[0]
+
+
+# ----------------------------------------------------------------------------
+# 쓰기
+# ----------------------------------------------------------------------------
+def set_name(uid: str, name: str) -> None:
+    name = (name or "").strip()[:12]
+    if not uid or not name or all_names().get(uid) == name:
+        return
+    backend().set_name(uid, name)
+    _invalidate()
+
+
+def record_match(p1: str, p2: str, winner: str | None, size: int, turns: int, reason: str) -> bool:
+    """끝난 대전 한 판을 남긴다. 같은 계정끼리 한 대전은 남기지 않는다."""
+    if not p1 or not p2 or p1 == p2:
+        return False
+    backend().add_match(
+        {"p1": p1, "p2": p2, "winner": winner, "size": int(size), "turns": int(turns), "reason": reason[:12]}
+    )
+    _invalidate()
+    logger.info("tokemon-battle: 전적 기록 {} vs {} -> {}", p1, p2, winner or "draw")
+    return True
+
+
+# ----------------------------------------------------------------------------
+# 계산
+# ----------------------------------------------------------------------------
+def _wld(rows, uid):
+    w = l = d = 0  # noqa: E741
+    for m in rows:
+        if m.get("winner") is None:
+            d += 1
+        elif m["winner"] == uid:
+            w += 1
+        else:
+            l += 1  # noqa: E741
+    return {"w": w, "l": l, "d": d}
+
+
+# ----------------------------------------------------------------------------
+# 레이팅 (Elo). 모두 1000점에서 시작해 기록된 대전을 순서대로 다시 계산한다.
+# ----------------------------------------------------------------------------
+START_RATING = 1000
+K = 32  # 한 판에 움직일 수 있는 최대 점수
+
+
+def expected(ra: float, rb: float) -> float:
+    """a 가 b 를 이길 기대값 (0~1). 400점 차이면 약 10:1."""
+    return 1 / (1 + 10 ** ((rb - ra) / 400))
+
+
+def elo_delta(ra: int, rb: int, score: float) -> int:
+    """a 의 점수 변화. score 는 승 1, 무 0.5, 패 0. b 는 정확히 반대 부호로 움직인다."""
+    return round(K * (score - expected(ra, rb)))
+
+
+def ratings() -> tuple[dict[str, int], dict]:
+    """(지금 레이팅, 대전 id -> {uid: (변화, 경기 후 점수)})"""
+    return _cached("ratings", _compute_ratings)
+
+
+def _compute_ratings():
+    cur: dict[str, int] = {}
+    changes: dict = {}
+    for m in sorted(all_matches(), key=lambda m: m["id"]):
+        a, b = m["p1"], m["p2"]
+        ra, rb = cur.get(a, START_RATING), cur.get(b, START_RATING)
+        score = 0.5 if m.get("winner") is None else (1.0 if m["winner"] == a else 0.0)
+        d = elo_delta(ra, rb, score)
+        cur[a], cur[b] = ra + d, rb - d
+        changes[m["id"]] = {a: (d, cur[a]), b: (-d, cur[b])}
+    return cur, changes
+
+
+def rating_of(uid: str) -> int:
+    return ratings()[0].get(uid, START_RATING)
+
+
+def head_to_head(uid: str, other: str) -> dict:
+    rows = [m for m in all_matches() if {m["p1"], m["p2"]} == {uid, other}]
+    cur, changes = ratings()
+    me, opp = cur.get(uid, START_RATING), cur.get(other, START_RATING)
+    out = dict(_wld(rows, uid), rating=me, opp_rating=opp)
+    # 이기면 / 비기면 / 지면 바뀔 점수 (대전 전에 보여 준다)
+    out["if"] = {"w": elo_delta(me, opp, 1.0), "d": elo_delta(me, opp, 0.5), "l": elo_delta(me, opp, 0.0)}
+    if rows:  # 가장 최근 대전의 점수 변화 (대전이 끝난 뒤 보여 준다)
+        last = max(rows, key=lambda m: m["id"])
+        delta, after = changes[last["id"]][uid]
+        out["last"] = {"id": last["id"], "delta": delta, "rating": after}
+    return out
+
+
+def profile(uid: str) -> dict:
+    matches = all_matches()
+    cur, _ = ratings()
+    mine = [m for m in matches if uid in (m["p1"], m["p2"])]
+    rivals: dict[str, list] = {}
+    for m in mine:
+        rivals.setdefault(m["p2"] if m["p1"] == uid else m["p1"], []).append(m)
+    rival_list = [
+        dict(
+            name=name_of(o),
+            games=len(rs),
+            rating=cur.get(o, START_RATING),
+            last=max(r["id"] for r in rs),
+            **_wld(rs, uid),
+        )
+        for o, rs in rivals.items()
+    ]
+    rival_list.sort(key=lambda r: -r["last"])
+
+    players: dict[str, list] = {}
+    for m in matches:
+        players.setdefault(m["p1"], []).append(m)
+        players.setdefault(m["p2"], []).append(m)
+    ranking = []
+    for p, rs in players.items():
+        s = _wld(rs, p)
+        games = s["w"] + s["l"] + s["d"]
+        ranking.append(
+            dict(
+                name=name_of(p),
+                me=p == uid,
+                games=games,
+                rating=cur.get(p, START_RATING),
+                rate=round(s["w"] * 100 / games),
+                **s,
+            )
+        )
+    ranking.sort(key=lambda r: (-r["rating"], -r["games"], r["name"]))
+    for i, r in enumerate(ranking):
+        r["rank"] = i + 1
+    my_rank = next((r for r in ranking if r["me"]), None)
+    top = ranking[:10]
+    if my_rank and my_rank not in top:
+        top.append(my_rank)
+    for r in rival_list:
+        r.pop("last", None)
+    return {
+        "record": _wld(mine, uid),
+        "rating": cur.get(uid, START_RATING),
+        "rank": my_rank["rank"] if my_rank else None,
+        "players": len(ranking),
+        "rivals": rival_list[:20],
+        "ranking": top,
+        "storage": storage_name(),
+    }

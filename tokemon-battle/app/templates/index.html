@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% from "ds/macros.html" import page_header, field, empty_state, icon %}
+{% block title %}tokemon-battle{% endblock %}
+{% block content %}
+{# 디자인 시스템 베이스 — 마크업을 직접 쓰지 않고 매크로를 씁니다. 정본은 /_ds/ 라이브 카탈로그.
+   page_header()  : .ds-page-header > .ds-page-title + 우측 액션 슬롯
+   field()        : .ds-field (label + 컨트롤 + help/error). 서버 검증은 modules.ds_forms.validate_form → errors 를 field(errors=errors) 로
+   empty_state()  : 목록이 비었을 때 — {% call empty_state("카드가 없습니다", "위 폼으로 첫 카드를 만들어 보세요", icon_name="inbox") %}…{% endcall %}
+   숫자·금액·시간 표기는 필터(| num, | won, | relative_time)로 통일합니다.
+   테마는 시스템 light/dark 를 자동 추종합니다. 앱은 지정하지 않습니다.
+   고정이 꼭 필요할 때만: <div class="ds-page" data-design-theme="light"> #}
+<div class="ds-page">
+
+  {% call page_header("tokemon-battle", meta="FastAPI + HTMX 스캐폴드 — 카드 리스트 + 폼 데모") %}
+    <button class="ds-btn" type="button"
+            hx-get="/tokemon-battle/api/cards" hx-target="#cards" hx-swap="innerHTML">
+      {{ icon("refresh") }}새로고침
+    </button>
+  {% endcall %}
+
+  <section class="ds-card">
+    <h2 class="ds-card-title">새 카드 만들기</h2>
+    <form class="ds-form-grid"
+          hx-post="/tokemon-battle/api/submit"
+          hx-target="#cards"
+          hx-swap="afterbegin"
+          hx-on::after-request="this.reset()">
+      {{ field("title", "제목", required=True, placeholder="카드 제목", attrs='maxlength="80"') }}
+      {{ field("body", "내용", placeholder="한 줄 설명", attrs='maxlength="200"') }}
+      <div class="ds-form-actions">
+        <button class="ds-btn ds-btn-primary" type="submit">추가</button>
+      </div>
+    </form>
+  </section>
+
+  <div id="cards" class="ds-stack"
+       hx-get="/tokemon-battle/api/cards"
+       hx-trigger="load"
+       hx-swap="innerHTML"
+       aria-live="polite">
+    <div class="ds-skeleton ds-skeleton-block" aria-hidden="true"></div>
+    <div class="ds-skeleton ds-skeleton-block" aria-hidden="true"></div>
+  </div>
+
+</div>
+{% endblock %}
