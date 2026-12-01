@@ -211,6 +211,8 @@ const rarityTag = m => (m.rarity ? `<span class="rar r-${esc(m.rarity)}">${esc(R
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const chip = t => `<span class="chip" style="--c:${(TYPE[t]||[])[1]||'#777'}">${esc((TYPE[t]||[t])[0])}</span>`;
 
+let watching = false, openBattles = [], watchers = 0, lastPing = 0;
+const wid = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('');  // 관전 인원 세기용
 let myId = '', prof = null, h2hText = '', endShown = false, endText = '';
 let me = {mons: [], teamMax: 6}, size = 3, picks = [], trainer = '', codeIn = '', code = null, pid = null, st = null, timer = null, busy = false;
 let lastLog = -1, queue = [], playing = false, built = false, entering = false, sawLobby = false;
@@ -233,7 +235,7 @@ async function call(path, body, ms){
   if(!res.ok) throw new Error(j.error || j.detail || '요청이 실패했어요.');
   return j;
 }
-function save(){ try{ sessionStorage.setItem('tbb', JSON.stringify({code, pid})); }catch(e){} }
+function save(){ try{ sessionStorage.setItem('tbb', JSON.stringify({code, pid, watch: watching})); }catch(e){} }
 function forget(){ try{ sessionStorage.removeItem('tbb'); }catch(e){} }
 function setErr(msg){ const el = document.getElementById('err'); if(el) el.textContent = msg || ''; }
 function setBusy(msg){
@@ -608,18 +610,32 @@ window.addEventListener('resize', () => { clearTimeout(placeTimer); placeTimer =
 
 /* ---------- 준비 화면 ---------- */
 async function refreshRooms(){
-  if(pid || entering) return;
-  try{ openRooms = (await call('/api/rooms')).rooms || []; }catch(e){ return; }
+  if(pid || watching || entering) return;
+  try{ const r = await call('/api/rooms'); openRooms = r.rooms || []; openBattles = r.battles || []; }catch(e){ return; }
   const el = document.getElementById('rooms');
   if(el) el.innerHTML = roomsHTML();
+  const eb = document.getElementById('battles');
+  if(eb) eb.innerHTML = battlesHTML();
   bindRooms();
+}
+function battlesHTML(){
+  if(!openBattles.length) return `<p class="sub" style="margin:0">지금 진행 중인 대전이 없어요.</p>`;
+  return openBattles.map(r => `<div class="room"><span><b>${esc(r.code)}</b> · ${esc(r.names[0] || '')} vs ${esc(r.names[1] || '')} · ${r.size}마리${r.turn ? ` · ${r.turn}턴` : ''}</span>
+    <button data-watch="${esc(r.code)}">관전</button></div>`).join('');
 }
 function roomsHTML(){
   if(!openRooms.length) return `<p class="sub">지금 기다리는 방이 없어요. 방을 만들어 보세요.</p>`;
   return openRooms.map(r => `<div class="room"><span><b>${esc(r.code)}</b> · ${esc(r.host || '트레이너')} · ${r.size}마리 대전</span>
     <button data-code="${esc(r.code)}">들어가기</button></div>`).join('');
 }
-function bindRooms(){ app.querySelectorAll('.room button').forEach(b => b.onclick = () => enter(false, b.dataset.code)); }
+function bindRooms(){
+  app.querySelectorAll('.room button[data-code]').forEach(b => b.onclick = () => enter(false, b.dataset.code));
+  app.querySelectorAll('.room button[data-watch]').forEach(b => b.onclick = () => startWatching(b.dataset.watch));
+}
+/* 관전: 자리 없이 공개 정보만 받아 본다. 팀을 불러오지 않아도 된다 */
+function startWatching(c){
+  watching = true; code = c; pid = null; save(); startPolling();
+}
 function loadedText(){
   const n = me.mons.length;
   if(source === 'cache') return `${whenText(savedAt)}에 저장한 ${n}마리예요. 새로 잡은 포켓몬은 다시 읽어야 보여요.`;
@@ -642,6 +658,7 @@ function renderSetup(){
     <h1>토큰바 배틀</h1>
     <p class="sub">PokeTokenBar에서 모은 포켓몬으로 사내 동료와 턴제 대전을 합니다.</p>
     <div class="block box" id="profile">${profileHTML()}</div>
+    <div class="block"><h2>지금 대전 중 · 관전하기</h2><div class="rooms" id="battles">${battlesHTML()}</div></div>
     <div class="block">
       <h2>내 포켓몬 불러오기</h2>
       <div class="load">
@@ -785,7 +802,7 @@ function updateTimer(){
   const mine = st.need === 'move' || st.need === 'switch';
   el.classList.toggle('low', mine && sec <= 5);
   el.querySelector('i').style.width = (ms / (limit * 10)) + '%';
-  el.querySelector('span').textContent = sec <= 0 ? '시간 초과, 자동 선택 중' : (mine ? `남은 시간 ${sec}초` : `상대 남은 시간 ${sec}초`);
+  el.querySelector('span').textContent = sec <= 0 ? '시간 초과, 자동 선택 중' : (mine || watching ? `남은 시간 ${sec}초` : `상대 남은 시간 ${sec}초`);
 }
 setInterval(updateTimer, 200);
 function beep(){
@@ -811,11 +828,18 @@ function notifySwitch(){
   const ctl = document.getElementById('ctl'); if(ctl && ctl.scrollIntoView) ctl.scrollIntoView({block: 'nearest', behavior: 'smooth'});
 }
 async function poll(){
-  if(!pid || polling) return;
+  if((!pid && !watching) || polling) return;
   polling = true;
   try{
-    const r = await call(`/api/state?code=${encodeURIComponent(code)}&pid=${encodeURIComponent(pid)}&v=${st ? st.v : 0}&l=${lastLog}`);
-    if(r.gone){ leave('방이 비워졌어요. 다시 방을 만들거나 들어가 주세요.'); return; }
+    let url;
+    if(watching){
+      const ping = Date.now() - lastPing > 5000;  // 관전 인원 신호는 5초에 한 번만
+      if(ping) lastPing = Date.now();
+      url = `/api/watch?code=${encodeURIComponent(code)}&v=${st ? st.v : 0}&l=${lastLog}${ping ? '&w=' + wid : ''}`;
+    }else url = `/api/state?code=${encodeURIComponent(code)}&pid=${encodeURIComponent(pid)}&v=${st ? st.v : 0}&l=${lastLog}`;
+    const r = await call(url);
+    if(r.gone){ leave(watching ? '대전이 끝나 방이 닫혔어요.' : '방이 비워졌어요. 다시 방을 만들거나 들어가 주세요.'); return; }
+    if(r.watchers !== undefined && r.watchers !== watchers){ watchers = r.watchers; showWatchers(); }
     if(r.same){ setLeft(r.left); return; }
     st = r; setLeft(r.left);
     for(const e of r.log) if(e.i > lastLog){ lastLog = e.i; queue.push(e); }
@@ -825,8 +849,13 @@ async function poll(){
   }catch(e){ /* 잠깐 끊긴 건 다음 번에 다시 시도 */ }
   finally{ polling = false; }
 }
+function showWatchers(){
+  const el = document.getElementById('watchers');
+  if(el) el.textContent = watchers ? `관전 ${watchers}명` : '';
+}
 function leave(msg){
   clearInterval(timer); pid = null; code = null; st = null; queue = []; built = false; playing = false; forget();
+  watching = false; watchers = 0; lastPing = 0;
   h2hText = ''; endShown = false; endText = ''; h2hStartId = null; prof = null;
   renderSetup(); setErr(msg || ''); loadProfile();
 }
@@ -838,12 +867,20 @@ async function send(kind, index){
   busy = false;
 }
 async function quit(){
+  if(watching) return leave('');  // 관전은 방에 영향 없이 나간다
   if(st && st.phase === 'battle' && !confirm('대전이 끝나지 않았어요. 지금 나가면 기권패로 기록되고 상대도 함께 나가게 됩니다. 나갈까요?')) return;
   try{ await call('/api/leave', {code, pid}); }catch(e){}
   leave('');
 }
 function renderLobby(){
   const s = st;
+  if(watching){
+    app.innerHTML = `<div class="bar"><span class="t">관전 · ${esc(code)}</span><button id="quit">관전 그만하기</button></div>
+      <div class="wait"><h2><i class="spin"></i>${s.phase === 'waiting' ? '선수를 기다리는 중' : '대전을 준비하는 중'}</h2>
+      <p class="sub" style="margin:0 auto">시작하면 바로 보여 드릴게요.</p></div>`;
+    document.getElementById('quit').onclick = quit;
+    return;
+  }
   app.innerHTML = `<div class="bar"><span class="t">토큰바 배틀</span><button id="quit">방 비우고 나가기</button></div>
     <div class="wait">${s.phase === 'waiting'
       ? `<h2><i class="spin"></i>방에 들어왔어요. ${s.size}마리 대전, 상대를 기다리는 중</h2>
@@ -867,7 +904,10 @@ function buildBattle(){
     <div class="hpbar"><i style="width:100%"></i></div>
     <div class="meta"><span data-f="hp"></span><span class="chips" data-f="types"></span></div>
     <div class="meta" data-f="stages"></div><div class="meta" data-f="extra"></div></div>`;
-  app.innerHTML = `<div class="bar"><span><span class="t" id="turn">토큰바 배틀</span><span class="h2h" id="h2h">${esc(h2hText)}</span></span><button id="quit">방 비우고 나가기</button></div>
+  const head = watching
+    ? `<span><span class="t">관전</span><span class="h2h">${esc((st.names || []).join(' vs '))} · <span id="turn">토큰바 배틀</span></span><span class="h2h" id="watchers"></span></span><button id="quit">관전 그만하기</button>`
+    : `<span><span class="t" id="turn">토큰바 배틀</span><span class="h2h" id="h2h">${esc(h2hText)}</span><span class="h2h" id="watchers"></span></span><button id="quit">방 비우고 나가기</button>`;
+  app.innerHTML = `<div class="bar">${head}</div>
     <div class="field" id="field">
       ${plate('opp')}
       <div class="spot opp"><div class="spr" id="sp-opp" style="opacity:0"><img alt=""></div></div>
@@ -878,6 +918,7 @@ function buildBattle(){
     <div class="cols"><div><div id="ctl"></div><p id="err" class="err" role="alert"></p></div>
       <div class="log" id="log" aria-live="polite"></div></div>`;
   document.getElementById('quit').onclick = quit;
+  showWatchers();
 }
 function hpClass(p){ return p <= 20 ? 'low' : p <= 50 ? 'mid' : ''; }
 function stageText(s){
@@ -898,7 +939,7 @@ function applySnap(snap, instant){
     f('hp').innerHTML = (side === 'you' && m.max ? `${m.hp} / ${m.max}` : m.pct + '%') + ' ' + flags;
     f('types').innerHTML = m.types.map(chip).join('');
     f('stages').innerHTML = stageText(m.stages) ? `<span>${stageText(m.stages)}</span>` : '';
-    f('extra').innerHTML = side === 'opp'
+    f('extra').innerHTML = side === 'opp' || watching
       ? `<span>${esc(m.trainer)}</span><div class="dots" aria-label="상대 남은 포켓몬">${m.bench.map(x => `<b class="${x ? 'x' : ''}"></b>`).join('')}</div>`
       : `<span>특성 ${esc(m.ability)}</span>`;
     const el = spr(side), im = el.querySelector('img');
@@ -924,6 +965,17 @@ function flush(){  /* 애니메이션 없이 한꺼번에 반영 (다시 들어�
 }
 function renderControls(waiting){
   const el = document.getElementById('ctl'); if(!el || !st) return;
+  if(watching){
+    if(st.phase === 'ended' && !playing){
+      el.innerHTML = `<p class="result">${st.winner === 'draw' ? '무승부' : esc(st.winner || '') + '의 승리!'}</p><button id="again" class="primary">관전 그만하기</button>`;
+      document.getElementById('again').onclick = quit;
+    }else{
+      el.innerHTML = `<div class="timer" id="timer"><div class="tbar"><i></i></div><span></span></div>
+        <p class="prompt">관전 중이에요</p><p class="sub" style="margin:0">아래쪽이 ${esc((st.names || [])[0] || '')}, 위쪽이 ${esc((st.names || [])[1] || '')}예요. 체력은 %로만 보이고, 기술과 교체 대기 포켓몬은 공개되지 않아요.</p>`;
+      updateTimer();
+    }
+    return;
+  }
   const s = st, you = s.you, mine = you.team[you.active];
   if(s.phase === 'ended' && !playing){
     const text = s.winner === 'you' ? '이겼다!' : s.winner === 'opp' ? '졌다…' : '무승부';
@@ -1251,6 +1303,11 @@ async function pump(){
   roomsTimer = setInterval(() => { if(!pid && !document.hidden) refreshRooms(); }, 5000);
   let resume = null;
   try{ resume = JSON.parse(sessionStorage.getItem('tbb') || 'null'); }catch(e){}
+  if(resume && resume.watch && resume.code){
+    startWatching(resume.code);
+    restoreTeam().catch(() => {});
+    return;
+  }
   if(resume && resume.pid && resume.code){
     code = resume.code; pid = resume.pid; startPolling();
     restoreTeam().catch(() => {});  // 대전이 끝나고 준비 화면으로 돌아올 때 쓸 팀

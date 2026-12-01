@@ -138,6 +138,7 @@ def save(room):
         "code": room.code,
         "phase": room.phase,
         "size": room.size,
+        "turn": room.turn,
         "names": [p["name"] for p in room.players],
         "ts": time.time(),
     }
@@ -154,6 +155,7 @@ def delete(code):
     b.delete(_room_key(code))
     b.delete(_meta_key(code))
     b.delete(_ver_key(code))
+    b.delete(_watch_key(code))
 
 
 def version(code):
@@ -163,6 +165,38 @@ def version(code):
         return json.loads(raw) if raw else None
     except Exception:
         return None
+
+
+def _watch_key(code):
+    return PREFIX + "w:" + code
+
+
+WATCH_ALIVE = 15  # 이 시간 안에 신호를 보낸 관전자만 센다
+
+
+def watch_ping(code, wid):
+    """관전자가 몇 초마다 보내는 신호. 정확할 필요는 없어 락 없이 덮어쓴다."""
+    b = backend()
+    raw = b.get(_watch_key(code))
+    now = time.time()
+    try:
+        seen = json.loads(raw) if raw else {}
+    except Exception:
+        seen = {}
+    seen = {k: t for k, t in seen.items() if now - t < WATCH_ALIVE}
+    seen[wid] = now
+    b.set(_watch_key(code), json.dumps(seen).encode(), ROOM_TTL)
+
+
+def watchers(code):
+    raw = backend().get(_watch_key(code))
+    if not raw:
+        return 0
+    try:
+        now = time.time()
+        return sum(1 for t in json.loads(raw).values() if now - t < WATCH_ALIVE)
+    except Exception:
+        return 0
 
 
 def sprite(key):

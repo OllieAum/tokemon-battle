@@ -9,11 +9,12 @@ Routes:
     GET  /api/profile    내 전적, 상대전적, 순위
     GET  /api/h2h        지금 방 상대와의 상대전적 ?code=&pid=
     GET  /api/moves      기술 정보 ?s=slug1,slug2
-    GET  /api/rooms      상대를 기다리는 방 목록
+    GET  /api/rooms      상대를 기다리는 방 + 관전할 수 있는 대전 목록
     POST /api/create     새 방 만들기 {size} -> {code}
     GET  /api/room       방 정보 ?code=
     POST /api/join       방에 들어가기 {code, name, team} -> {pid}
     GET  /api/state      대전 상태 ?code=&pid=&v=&l=
+    GET  /api/watch      관전 ?code=&v=&l=&w=  (공개 정보만)
     POST /api/action     기술/교체 고르기 {code, pid, kind, index}
     POST /api/leave      방 비우고 나가기 {code, pid} (대전 중이면 기권패)
     GET  /rs/{key}       참가자가 보낸 스프라이트
@@ -176,12 +177,20 @@ def moves(s: str = "") -> dict:
 
 @app.get("/api/rooms")
 def rooms() -> dict:
+    metas = store.list_rooms()
+    now = time.time()
     out = [
         {"code": m["code"], "size": m["size"], "host": (m.get("names") or [""])[0]}
-        for m in store.list_rooms()
-        if m.get("phase") == "waiting" and len(m.get("names") or []) == 1 and time.time() - m.get("ts", 0) < 3600
+        for m in metas
+        if m.get("phase") == "waiting" and len(m.get("names") or []) == 1 and now - m.get("ts", 0) < 3600
     ]
-    return {"rooms": out[:30]}
+    # 관전할 수 있는 대전: 진행 중이고 최근 5분 안에 움직임이 있던 방
+    battles = [
+        {"code": m["code"], "size": m["size"], "names": m.get("names") or [], "turn": m.get("turn", 0)}
+        for m in metas
+        if m.get("phase") in ("loading", "battle") and len(m.get("names") or []) == 2 and now - m.get("ts", 0) < 300
+    ]
+    return {"rooms": out[:30], "battles": battles[:30]}
 
 
 @app.post("/api/create")
@@ -238,12 +247,19 @@ def state(code: str = "", pid: str = "", v: int = 0, l: int = -1) -> dict:  # no
     expired = bool(deadline) and time.time() >= deadline
     if ver.get("v") == v and not expired:
         # 바뀐 게 없으면 방을 꺼내지 않는다. 남은 시간만 알려 준다 (참가자 확인은 다음 변경 때 view 에서)
-        return {"same": True, "v": v, "left": max(0.0, deadline - time.time()) if deadline else None}
-    room = store.load(code)
+        left = max(0.0, deadline - time.time()) if deadline else None
+        return {"same": True, "v": v, "left": left, "watchers": store.watchers(code)}
+    room = _load_ticked(code)
     if room is None:
         return {"gone": True}
-    if room.phase == "battle" and room.deadline and time.time() >= room.deadline:
-        # 제한 시간이 지났으면 대신 골라 준다 (원본의 백그라운드 ticker 역할)
+    return dict(room.view(pid, v, since), watchers=store.watchers(code))
+
+
+def _load_ticked(code: str):
+    """방을 꺼낸다. 제한 시간이 지났으면 대신 골라 준다 (원본의 백그라운드 ticker 역할)."""
+    room = store.load(code)
+    if room is not None and room.phase == "battle" and room.deadline and time.time() >= room.deadline:
+
         def tick(r):
             r.tick()
             return r
@@ -252,7 +268,29 @@ def state(code: str = "", pid: str = "", v: int = 0, l: int = -1) -> dict:  # no
             room = _mutate(code, tick)
         except Fail:
             pass
-    return room.view(pid, v, since)
+    return room
+
+
+@app.get("/api/watch")
+def watch(code: str = "", v: int = 0, l: int = -1, w: str = "") -> dict:  # noqa: E741
+    """관전. pid 없이 누구나 볼 수 있고, 공개 정보만 받는다. w 는 관전자 화면이 만든 임의 id (관전 인원 세기용)."""
+    code = _code(code)
+    v = engine.clamp_int(v, 0, 10**9, 0)
+    since = engine.clamp_int(l, -1, 10**9, -1)
+    if re.match(r"^[0-9a-f]{16}$", w or ""):
+        store.watch_ping(code, w)
+    ver = store.version(code)
+    if ver is None:
+        return {"gone": True}
+    deadline = ver.get("deadline")
+    expired = bool(deadline) and time.time() >= deadline
+    if ver.get("v") == v and not expired:
+        left = max(0.0, deadline - time.time()) if deadline else None
+        return {"same": True, "v": v, "left": left, "watchers": store.watchers(code)}
+    room = _load_ticked(code)
+    if room is None:
+        return {"gone": True}
+    return dict(room.spectate(v, since), watchers=store.watchers(code))
 
 
 @app.post("/api/action")

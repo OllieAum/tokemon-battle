@@ -941,6 +941,43 @@ class Room:
         if not done:
             self.say("그러나 아무 일도 일어나지 않았다 (이 기술의 효과는 아직 구현되지 않았어요)")
 
+    # -- 관전 화면에 보낼 상태 --
+    def spectate(self, known_v, since=-1):
+        """관전자용. 누구 편도 아니므로 양쪽 모두 공개 정보만 (체력은 %, 기술·PP·교체 대기 포켓몬 정보 없음).
+        관전자가 한쪽 선수에게 상대 정보를 알려 줄 수 없게 선수 화면보다 더 적게 보낸다."""
+        with self.lock:
+            if known_v == self.v:
+                return {"same": True, "v": self.v, "left": self.left()}
+
+            def public(snap):
+                if not snap:
+                    return snap
+                s2 = [dict(x) for x in snap]
+                for x in s2:
+                    x.pop("hp", None)
+                    x.pop("max", None)
+                return s2
+
+            new = [e for e in self.log if e["i"] > since]
+            new = new[-60:] if since < 0 else new[-200:]
+            out = {
+                "v": self.v,
+                "phase": self.phase,
+                "turn": self.turn,
+                "seat": 0,
+                "size": self.size,
+                "names": [p["name"] for p in self.players],
+                "need": "watch",
+                "winner": None,
+                "left": self.left(),
+                "limit": TURN_SECONDS,
+                "log": [dict(e, snap=public(e["snap"])) for e in new],
+                "snap": public(self.snap()),
+            }
+            if self.winner is not None:
+                out["winner"] = "draw" if self.winner == "draw" else self.players[self.winner]["name"]
+            return out
+
     # -- 화면에 보낼 상태 --
     def view(self, pid, known_v, since=-1):
         with self.lock:
