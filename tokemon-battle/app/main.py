@@ -35,6 +35,7 @@ from starlette.concurrency import run_in_threadpool
 from . import engine, records, store
 
 app = create_app(title="tokemon-battle")
+logger.info("tokemon-battle: 전적 저장소 = {}", records.storage_name())
 
 PAGE = (Path(__file__).parent / "page.html").read_text(encoding="utf-8")
 CODE_RE = re.compile(r"^[A-Z0-9]{4}$")

@@ -41,3 +41,11 @@ def app_main() -> ModuleType:
             package.__path__ = [str(_APP_DIR)]
             sys.modules[_PKG] = package
     return importlib.import_module(f"{_PKG}.main")
+
+
+@pytest.fixture(autouse=True)
+def _never_touch_playdb(app_main: ModuleType, monkeypatch) -> None:
+    """앱 폴더 .env 에 운영 playdb 토큰이 있어도 테스트는 메모리 저장소만 쓴다."""
+    records = importlib.import_module(f"{_PKG}.records")
+    monkeypatch.setattr(records, "_use_playdb", lambda: False)
+    records._invalidate()
