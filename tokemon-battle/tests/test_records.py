@@ -40,13 +40,18 @@ def _as(uid):
 
 def _start(c, a="a@x.net", b="b@x.net", a_moves=("thunderbolt",), b_moves=("tackle",)):
     code = c.post("/api/create", json={"size": 1}, headers=_as(a)).json()["code"]
-    pa = c.post("/api/join", json={"code": code, "name": "에이", "team": [_mon("A", list(a_moves))]}, headers=_as(a))
-    pb = c.post("/api/join", json={"code": code, "name": "비", "team": [_mon("B", list(b_moves))]}, headers=_as(b))
-    return code, pa.json()["pid"], pb.json()["pid"]
+    pa = c.post(
+        "/api/join", json={"code": code, "name": "에이", "team": [_mon("A", list(a_moves))] * 3}, headers=_as(a)
+    )
+    pb = c.post("/api/join", json={"code": code, "name": "비", "team": [_mon("B", list(b_moves))] * 3}, headers=_as(b))
+    pa, pb = pa.json()["pid"], pb.json()["pid"]
+    for pid, u in ((pa, a), (pb, b)):  # 팀 공개 후 3마리 고르기
+        c.post("/api/choose", json={"code": code, "pid": pid, "picks": [0, 1, 2]}, headers=_as(u))
+    return code, pa, pb
 
 
 def _play_out(c, code, pids, users):
-    for _ in range(80):
+    for _ in range(200):
         st = c.get("/api/state", params={"code": code, "pid": pids[0]}, headers=_as(users[0])).json()
         if st["phase"] == "ended":
             return st
@@ -54,6 +59,10 @@ def _play_out(c, code, pids, users):
             s = c.get("/api/state", params={"code": code, "pid": pid}, headers=_as(u)).json()
             if s.get("need") == "move":
                 c.post("/api/action", json={"code": code, "pid": pid, "kind": "move", "index": 0}, headers=_as(u))
+            elif s.get("need") == "switch":  # 기절하면 남은 포켓몬으로 교체
+                t = s["you"]["team"]
+                i = next(j for j, m in enumerate(t) if m["hp"] > 0 and j != s["you"]["active"])
+                c.post("/api/action", json={"code": code, "pid": pid, "kind": "switch", "index": i}, headers=_as(u))
     raise AssertionError("대전이 끝나지 않았어요")
 
 

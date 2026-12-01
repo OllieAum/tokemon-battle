@@ -87,6 +87,19 @@ input{border:2px solid var(--line);background:var(--panel);border-radius:10px;pa
 .rooms{display:grid;gap:8px;margin-top:8px}
 .rec{display:flex;gap:18px;flex-wrap:wrap;align-items:baseline}
 .grid > #detail{grid-column:1 / -1}
+.sel h2{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}
+.sel .state{font-size:14px;font-weight:700;color:var(--soft)}
+.sel .state.ok{color:var(--hp)}
+.pv{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+.pv .c{position:relative;border:2px solid var(--hair);border-radius:12px;padding:8px;background:var(--panel);text-align:left;font-weight:400;width:100%}
+.pv .c img{height:56px;display:block;margin:0 auto 4px;image-rendering:pixelated}
+.pv .c .nm{font-weight:700}
+.pv .c.on{border-color:var(--line);box-shadow:4px 4px 0 var(--line)}
+.pv .c .ord{position:absolute;top:6px;right:6px;width:22px;height:22px;border-radius:50%;background:var(--ink);color:var(--paper);display:grid;place-items:center;font-size:12px;font-weight:800}
+.pv .c .mvs{font-size:12px;color:var(--soft);margin-top:4px;line-height:1.5}
+.pv .c .mu{font-size:12px;margin-top:4px;font-weight:700}
+.pv .c .mu .g{color:var(--hp)} .pv .c .mu .b{color:var(--hp-low)}
+.selbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
 .card.focus{outline:3px dashed var(--accent);outline-offset:2px}
 .detail{position:relative;border:2px solid var(--line);border-radius:14px;background:var(--panel);padding:14px 16px;box-shadow:4px 4px 0 var(--line)}
 .detail .dh{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
@@ -213,7 +226,7 @@ const chip = t => `<span class="chip" style="--c:${(TYPE[t]||[])[1]||'#777'}">${
 let watching = false, openBattles = [], watchers = 0, lastPing = 0;
 const wid = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('');  // 관전 인원 세기용
 let myId = '', prof = null, h2hText = '', endShown = false, endText = '';
-let me = {mons: [], teamMax: 6}, size = 3, picks = [], trainer = '', codeIn = '', code = null, pid = null, st = null, timer = null, busy = false;
+let me = {mons: [], teamMax: 6}, picks = [], selPicks = [], trainer = '', codeIn = '', code = null, pid = null, st = null, timer = null, busy = false;
 let lastLog = -1, queue = [], playing = false, built = false, entering = false, sawLobby = false;
 let files = null, folderName = '', openRooms = [], roomsTimer = null;
 /* 앱은 /tokemon-battle/ 처럼 하위 경로에서 열린다. 모든 요청 앞에 붙인다. */
@@ -324,10 +337,11 @@ async function parseFiles(){
   mons.sort((a, b) => (b.level - a.level) || String(a.name).localeCompare(String(b.name)));
   setMons(mons);
 }
+const BRING_MAX = 6, BRING_MIN = 3, BATTLE_N = 3;
+const bringN = () => Math.min(BRING_MAX, me.mons.length);  // 데려가야 하는 마릿수
 function setMons(mons){
   me.mons = mons;
-  size = Math.max(1, Math.min(size || 3, mons.length || 1));
-  picks = mons.slice(0, size).map((_, i) => i);
+  picks = mons.slice(0, Math.min(BRING_MAX, mons.length)).map((_, i) => i);
   focusIdx = mons.length ? 0 : null;
   loadMoves();
 }
@@ -583,7 +597,7 @@ function battlesHTML(){
 }
 function roomsHTML(){
   if(!openRooms.length) return `<p class="sub" style="margin:0">지금 기다리는 방이 없어요. 포켓몬을 불러온 뒤 방을 만들어 보세요.</p>`;
-  return openRooms.map(r => `<div class="room"><span><b>${esc(r.code)}</b> · ${esc(r.host || '트레이너')} · ${r.size}마리 대전</span>
+  return openRooms.map(r => `<div class="room"><span><b>${esc(r.code)}</b> · ${esc(r.host || '트레이너')} 님이 기다리는 중</span>
     <button data-code="${esc(r.code)}">들어가기</button></div>`).join('');
 }
 function bindRooms(){
@@ -600,7 +614,7 @@ function loadedText(){
   return `${folderName}에서 ${n}마리를 불러왔어요. 이 브라우저가 기억해 두니 다음엔 고를 필요 없어요.`;
 }
 function renderSetup(){
-  const max = size, limit = Math.max(1, Math.min(me.teamMax || 6, me.mons.length));
+  const max = bringN();
   const loaded = !!files;
   const cards = me.mons.map((m, i) => {
     const ord = picks.indexOf(i);
@@ -637,14 +651,10 @@ function renderSetup(){
     ${loaded ? `
     <div class="block namerow"><label for="nm"><b>트레이너 이름</b></label><input id="nm" maxlength="12" value="${esc(trainer)}"><span class="sub" style="margin:0">순위와 상대전적에 이 이름으로 보여요.</span></div>
     <div class="block">
-      <h2>몇 마리로 싸울까</h2>
-      <div class="seg" role="group" aria-label="대전 마릿수">${Array.from({length: limit}, (_, k) =>
-        `<button data-n="${k + 1}" class="${k + 1 === size ? 'on' : ''}" aria-pressed="${k + 1 === size}">${k + 1}마리</button>`).join('')}</div>
-      <p class="sub">방을 만드는 사람이 정합니다. 들어가는 사람은 방에 맞춰 골라야 해요.</p>
-    </div>
-    <div class="block">
-      <h2>출전할 포켓몬 ${picks.length}/${max}</h2>
-      <p class="sub">누른 순서대로 나갑니다. 첫 번째가 선발이에요.</p>
+      <h2>데려갈 포켓몬 ${picks.length}/${max}</h2>
+      <p class="sub">${max}마리를 데려갑니다. 상대가 들어오면 서로 데려온 포켓몬을 공개하고, 그중 ${BATTLE_N}마리를 골라 싸워요.
+        ${me.mons.length < BRING_MAX && me.mons.length >= BRING_MIN ? `(포켓몬이 ${me.mons.length}마리라 가진 만큼 데려가요)` : ''}</p>
+      ${me.mons.length && me.mons.length < BRING_MIN ? `<p class="note">포켓몬이 ${BRING_MIN}마리 이상 있어야 대전할 수 있어요. 지금은 ${me.mons.length}마리예요.</p>` : ''}
       ${me.mons.length ? `<div class="grid">${cards}<div id="detail">${detailHTML()}</div></div>` : `<p class="note">출전할 수 있는 포켓몬이 없어요. PokeTokenBar에서 먼저 포켓몬을 모아 주세요.</p>`}
     </div>
     <div class="block two">
@@ -664,7 +674,6 @@ function renderSetup(){
     catch(err){ setBusy(''); setErr(err.message); }
   };
   if(!loaded) return;
-  app.querySelectorAll('.seg button').forEach(b => b.onclick = () => { size = +b.dataset.n; picks = picks.slice(0, size); renderSetup(); });
   document.getElementById('nm').oninput = e => trainer = e.target.value;
   const ci = document.getElementById('codein');
   ci.oninput = e => codeIn = e.target.value.toUpperCase();
@@ -708,8 +717,8 @@ async function enter(asHost, joinCode){
     if(ld && ld.closest('.block')) ld.closest('.block').scrollIntoView({block: 'center', behavior: 'smooth'});
     return setErr(joinCode ? `${codeIn} 방에 들어가려면 먼저 내 PokeTokenBar 폴더를 불러와 주세요. 불러오면 코드 칸에 채워 둘게요.` : '먼저 내 PokeTokenBar 폴더를 불러와 주세요.');
   }
-  if(asHost && picks.length !== size) return setErr(`${size}마리를 골라 주세요. 지금은 ${picks.length}마리예요.`);
-  if(!picks.length) return setErr('출전할 포켓몬을 한 마리 이상 골라 주세요.');
+  if(me.mons.length < BRING_MIN) return setErr(`포켓몬이 ${BRING_MIN}마리 이상 있어야 대전할 수 있어요.`);
+  if(picks.length !== bringN()) return setErr(`데려갈 포켓몬 ${bringN()}마리를 골라 주세요. 지금은 ${picks.length}마리예요.`);
   let c = '';
   if(!asHost){
     c = String(joinCode || codeIn || '').trim().toUpperCase();
@@ -717,16 +726,10 @@ async function enter(asHost, joinCode){
   }
   setBusy(asHost ? '방을 만드는 중입니다…' : `${c} 방에 들어가는 중입니다…`);
   try{
-    if(asHost) c = (await call('/api/create', {size})).code;
+    if(asHost) c = (await call('/api/create', {})).code;
     else{
       const room = await call('/api/room?code=' + encodeURIComponent(c));
       if(room.phase !== 'waiting' || room.names.length >= 2){ setBusy(''); refreshRooms(); return setErr('이미 대전 중인 방이에요.'); }
-      if(room.size !== picks.length){
-        setBusy('');
-        if(room.size > me.mons.length) return setErr(`이 방은 ${room.size}마리 대전인데 내 포켓몬은 ${me.mons.length}마리뿐이에요.`);
-        size = room.size; picks = picks.slice(0, size); codeIn = c; renderSetup();
-        return setErr(`이 방은 ${room.size}마리 대전이에요. ${room.size}마리를 맞춰 고른 뒤 다시 들어가 주세요.`);
-      }
     }
     setBusy('포켓몬 데이터를 보내는 중입니다…');
     const team = await Promise.all(picks.map(async i => {
@@ -741,7 +744,7 @@ async function enter(asHost, joinCode){
 
 /* ---------- 대전: 상태 받기 ---------- */
 function startPolling(){
-  st = null; lastLog = -1; queue = []; playing = false; built = false; sawLobby = false; h2hText = ''; endShown = false; endText = ''; h2hStartId = null;
+  st = null; lastLog = -1; queue = []; playing = false; built = false; sawLobby = false; selPicks = []; h2hText = ''; endShown = false; endText = ''; h2hStartId = null;
   clearInterval(timer);
   timer = setInterval(poll, 700);
   poll();
@@ -750,11 +753,11 @@ let polling = false, deadlineAt = null, notified = null, baseTitle = document.ti
 function setLeft(left){ deadlineAt = left == null ? null : performance.now() + left * 1000; }
 function updateTimer(){
   const el = document.getElementById('timer'); if(!el || !st) return;
-  const show = st.phase === 'battle' && !playing && deadlineAt != null;
+  const show = (st.phase === 'battle' || st.phase === 'select') && !playing && deadlineAt != null;
   el.style.visibility = show ? 'visible' : 'hidden';
   if(!show) return;
   const limit = st.limit || 20, ms = Math.max(0, Math.min(limit * 1000, deadlineAt - performance.now())), sec = Math.ceil(ms / 1000);
-  const mine = st.need === 'move' || st.need === 'switch';
+  const mine = st.need === 'move' || st.need === 'switch' || st.need === 'pick';
   el.classList.toggle('low', mine && sec <= 5);
   el.querySelector('i').style.width = (ms / (limit * 10)) + '%';
   el.querySelector('span').textContent = sec <= 0 ? '시간 초과, 자동 선택 중' : (mine || watching ? `남은 시간 ${sec}초` : `상대 남은 시간 ${sec}초`);
@@ -799,6 +802,7 @@ async function poll(){
     st = r; setLeft(r.left);
     for(const e of r.log) if(e.i > lastLog){ lastLog = e.i; queue.push(e); }
     if(st.phase === 'waiting' || st.phase === 'loading'){ sawLobby = true; built = false; queue = []; renderLobby(); return; }
+    if(st.phase === 'select'){ sawLobby = true; built = false; queue = []; renderSelect(); return; }
     if(!built){ buildBattle(); if(!sawLobby) flush(); }
     pump();
   }catch(e){ /* 잠깐 끊긴 건 다음 번에 다시 시도 */ }
@@ -823,7 +827,7 @@ async function send(kind, index){
 }
 async function quit(){
   if(watching) return leave('');  // 관전은 방에 영향 없이 나간다
-  if(st && st.phase === 'battle' && !confirm('대전이 끝나지 않았어요. 지금 나가면 기권패로 기록되고 상대도 함께 나가게 됩니다. 나갈까요?')) return;
+  if(st && (st.phase === 'battle' || st.phase === 'select') && !confirm('대전이 끝나지 않았어요. 지금 나가면 기권패로 기록되고 상대도 함께 나가게 됩니다. 나갈까요?')) return;
   try{ await call('/api/leave', {code, pid}); }catch(e){}
   leave('');
 }
@@ -838,13 +842,73 @@ function renderLobby(){
   }
   app.innerHTML = `<div class="bar"><span class="t">토큰바 배틀</span><button id="quit">방 비우고 나가기</button></div>
     <div class="wait">${s.phase === 'waiting'
-      ? `<h2><i class="spin"></i>방에 들어왔어요. ${s.size}마리 대전, 상대를 기다리는 중</h2>
+      ? `<h2><i class="spin"></i>방에 들어왔어요. 상대를 기다리는 중</h2>
          <p class="sub" style="margin:0 auto">상대에게 아래 방 코드를 알려 주세요. 상대가 들어오면 바로 시작합니다.</p>
          <p class="code" style="margin-top:12px">${esc(code || '')}</p>
          <p class="sub" style="margin:8px auto 0">상대는 토큰바 배틀 화면의 '기다리는 방' 목록에서 바로 들어올 수도 있어요.</p>`
       : `<h2><i class="spin"></i>상대와 연결됐어요. 대전을 준비하는 중</h2>`}
     </div><p id="err" class="err" role="alert"></p>`;
   document.getElementById('quit').onclick = quit;
+}
+
+/* ---------- 팀 공개: 데려온 포켓몬 중 3마리 고르기 ---------- */
+function matchup(m, oppRoster){
+  // 공격: 내 위력 있는 기술 중 하나라도 효과가 굉장한 상대 수 / 방어: 상대 타입(자속 기술 가정)으로 나를 굉장히 칠 수 있는 상대 수
+  const atk = oppRoster.filter(o => (m.moves || []).some(mv => mv.cls !== 'status' && mv.power && effOn(mv.type, o.types) >= 2)).length;
+  const def = oppRoster.filter(o => o.types.some(t => effOn(t, m.types) >= 2)).length;
+  return {atk, def};
+}
+function renderSelect(){
+  const sel = st.select, seat = watching ? null : st.seat;
+  const n = Math.min(sel.battleSize || BATTLE_N, ((sel.players[seat ?? 0] || {}).roster || []).length);
+  const card = (m, i, opts) => {
+    const ord = opts.order ? opts.order.indexOf(i) : -1;
+    const u = m.front ? img(m.front) : '';
+    const mu = opts.opp ? matchup(m, opts.opp) : null;
+    return `<${opts.click ? 'button' : 'div'} class="c ${ord >= 0 ? 'on' : ''}" ${opts.click ? `data-p="${i}" ${opts.disabled ? 'disabled' : ''}` : ''}>
+      ${ord >= 0 ? `<span class="ord">${ord + 1}</span>` : ''}${u ? `<img src="${esc(u)}" alt="">` : ''}
+      <div class="nm">${esc(m.name)}</div><div class="sub" style="margin:0;font-size:12px">Lv.${m.level}${m.abilityName ? ' · ' + esc(m.abilityName) : ''}</div>
+      <div class="chips">${m.types.map(chip).join('')}</div>
+      ${m.moves ? `<div class="mvs">${m.moves.map(mv => `<span style="color:${(TYPE[mv.type] || [])[1] || 'inherit'}">●</span> ${esc(mv.name)}`).join('<br>')}</div>` : ''}
+      ${mu ? `<div class="mu"><span class="g" title="내 기술로 효과가 굉장한 상대 수">공격 유리 ${mu.atk}</span> · <span class="b" title="상대 타입으로 나를 효과가 굉장하게 칠 수 있는 상대 수">약점 노출 ${mu.def}</span></div>` : ''}
+    </${opts.click ? 'button' : 'div'}>`;
+  };
+  const state = p => p.chosen ? '<span class="state ok">선택 완료</span>' : '<span class="state">고르는 중…</span>';
+  let body;
+  if(watching){
+    body = sel.players.map(p => `<div class="block sel"><h2>${esc(p.name)} ${state(p)}</h2>
+      <div class="pv">${p.roster.map((m, i) => card(m, i, {})).join('')}</div></div>`).join('');
+  }else{
+    const me2 = sel.players[seat], op = sel.players[1 - seat];
+    const locked = !!sel.myPick;
+    const order = locked ? sel.myPick : selPicks;
+    body = `<div class="block sel"><h2>상대 ${esc(op.name)}의 포켓몬 ${state(op)}</h2>
+        <p class="sub">상대는 이 중 ${n}마리를 골라 나와요. 기술과 개체값은 공개되지 않아요.</p>
+        <div class="pv">${op.roster.map((m, i) => card(m, i, {})).join('')}</div></div>
+      <div class="block sel"><h2>내 포켓몬에서 ${n}마리 고르기 ${locked ? '<span class="state ok">선택 완료</span>' : `<span class="state">${order.length}/${n}</span>`}</h2>
+        <p class="sub">누른 순서대로 나가요. 첫 번째가 선발이에요. 카드 아래 숫자는 상대 ${op.roster.length}마리 기준 상성이에요.</p>
+        <div class="pv">${me2.roster.map((m, i) => card(m, i, {click: true, order, disabled: locked, opp: op.roster})).join('')}</div>
+        <div class="selbar"><button id="confirm" class="primary" ${!locked && order.length === n ? '' : 'disabled'}>${locked ? '상대를 기다리는 중…' : `이 ${n}마리로 확정`}</button>
+          ${locked ? '' : `<span class="sub" style="margin:0">시간 안에 고르지 않으면 앞의 ${n}마리가 자동으로 나가요.</span>`}</div></div>`;
+  }
+  app.innerHTML = `<div class="bar"><span><span class="t">${watching ? '관전 · ' : ''}팀 공개</span><span class="h2h">${esc((st.names || []).join(' vs '))}</span><span class="h2h" id="watchers"></span></span>
+      <button id="quit">${watching ? '관전 그만하기' : '나가기 (기권패)'}</button></div>
+    <div class="timer" id="timer"><div class="tbar"><i></i></div><span></span></div>
+    ${body}<p id="err" class="err" role="alert"></p>`;
+  document.getElementById('quit').onclick = quit;
+  showWatchers(); updateTimer();
+  if(watching) return;
+  app.querySelectorAll('.pv button[data-p]').forEach(b => b.onclick = () => {
+    const i = +b.dataset.p, at = selPicks.indexOf(i);
+    if(at >= 0) selPicks.splice(at, 1); else if(selPicks.length < n) selPicks.push(i);
+    renderSelect();
+  });
+  const cf = document.getElementById('confirm');
+  if(cf) cf.onclick = async () => {
+    cf.disabled = true; setErr('');
+    try{ await call('/api/choose', {code, pid, picks: selPicks}); await poll(); }
+    catch(e){ setErr(e.message); cf.disabled = false; }
+  };
 }
 
 /* ---------- 대전: 화면 뼈대 ---------- */

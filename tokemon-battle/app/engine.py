@@ -18,8 +18,11 @@ import threading
 import time
 import urllib.request
 
-TEAM_MAX = 6
+TEAM_MAX = 6  # 데려갈 수 있는 최대 마릿수
+BRING_MIN = 3  # 데려가야 하는 최소 마릿수 (6마리가 안 되는 사람은 가진 만큼)
+BATTLE_SIZE = 3  # 팀 공개 후 실제로 싸우는 마릿수
 TURN_SECONDS = 20.0  # 한 번 고르는 데 주는 시간
+SELECT_SECONDS = 60.0  # 팀 공개 후 3마리를 고르는 시간
 MOVE_API = "https://pokeapi.co/api/v2/move/"
 
 STATS = ["hp", "atk", "def", "spa", "spd", "spe"]
@@ -344,7 +347,7 @@ class Room:
         self.code = code
         self.lock = threading.RLock()
         self.extra_moves = {}  # moves.json 에 없어 PokeAPI 에서 받은 기술. 다른 프로세스도 쓰도록 방에 함께 저장
-        self.size = clamp_int(size, 1, TEAM_MAX, 3)
+        self.size = BATTLE_SIZE  # 예전 방식(마릿수 선택)은 없어졌다. size 인자는 호환용
         self.reset()
 
     # 저장소에 넣을 때 락과 스프라이트 원본은 뺀다 (스프라이트는 따로 저장)
@@ -443,8 +446,8 @@ class Room:
         with self.lock:
             if self.phase != "waiting" or len(self.players) >= 2:
                 raise ValueError("이미 대전 중인 방이에요. 끝난 뒤 '방 비우기'를 눌러 주세요.")
-            if not isinstance(team, list) or len(team) != self.size:
-                raise ValueError("이 방은 %d마리 대전이에요. %d마리를 골라 주세요." % (self.size, self.size))
+            if not isinstance(team, list) or not (BRING_MIN <= len(team) <= TEAM_MAX):
+                raise ValueError("포켓몬을 %d~%d마리 데려와 주세요." % (BRING_MIN, TEAM_MAX))
             mons = [build_mon(r, self.store_sprite) for r in team if isinstance(r, dict)]
             if not mons or any(not m["moves"] for m in mons):
                 raise ValueError("기술이 없는 포켓몬은 출전할 수 없어요.")
@@ -453,12 +456,48 @@ class Room:
                 name = name[:10] + " 2"
             pid = secrets.token_hex(8)
             # uid 는 로그인 이메일(전적용 고정 아이디). 화면으로는 보내지 않는다
-            self.players.append({"pid": pid, "uid": str(uid or ""), "name": name, "team": mons, "active": 0})
+            for q in self.players:  # 이 방식 이전에 만든 방에서 기다리던 사람
+                if "roster" not in q:
+                    q["roster"], q["team"], q["pick"] = q["team"], [], None
+            # roster = 데려온 포켓몬(최대 6), team = 팀 공개 후 고른 3마리 (고르기 전엔 비어 있다)
+            self.players.append(
+                {"pid": pid, "uid": str(uid or ""), "name": name, "roster": mons, "team": [], "pick": None, "active": 0}
+            )
             self.v += 1
             if len(self.players) == 2:
-                self.phase = "loading"
-                self._load_and_start(self.gen)
+                self.phase = "select"
+                self.deadline = time.time() + SELECT_SECONDS
             return pid
+
+    # -- 팀 공개 후 3마리 고르기 --
+    def choose(self, pid, picks):
+        with self.lock:
+            seat = self.seat_of(pid)
+            if seat is None:
+                raise ValueError("이 방의 참가자가 아니에요.")
+            if self.phase != "select":
+                raise ValueError("지금은 고를 수 없어요.")
+            p = self.players[seat]
+            if p["pick"] is not None:
+                raise ValueError("이미 골랐어요.")
+            n = min(BATTLE_SIZE, len(p["roster"]))
+            if not isinstance(picks, list) or len(picks) != n:
+                raise ValueError("%d마리를 골라 주세요." % n)
+            idx = [clamp_int(i, -1, 99, -1) for i in picks]
+            if len(set(idx)) != n or any(not (0 <= i < len(p["roster"])) for i in idx):
+                raise ValueError("고른 포켓몬이 올바르지 않아요.")
+            p["pick"] = idx
+            self.v += 1
+            if all(q["pick"] is not None for q in self.players):
+                self._start_battle()
+
+    def _start_battle(self):
+        for p in self.players:
+            p["team"] = [p["roster"][i] for i in p["pick"]]
+            p["active"] = 0
+        self.phase = "loading"
+        self.deadline = None
+        self._load_and_start(self.gen)
 
     def _load_and_start(self, gen):
         slugs = sorted({mv["slug"] for p in self.players for m in p["team"] for mv in m["moves"]})
@@ -502,6 +541,13 @@ class Room:
     def tick(self):
         """제한 시간이 지났으면 아직 안 고른 사람 대신 골라 준다."""
         with self.lock:
+            if self.phase == "select" and self.deadline and time.time() >= self.deadline:
+                for p in self.players:
+                    if p["pick"] is None:  # 시간 안에 못 고르면 데려온 순서대로 앞의 3마리
+                        p["pick"] = list(range(min(BATTLE_SIZE, len(p["roster"]))))
+                self.v += 1
+                self._start_battle()
+                return
             if self.phase != "battle" or not self.deadline or time.time() < self.deadline:
                 return
             for seat in (0, 1):
@@ -522,7 +568,7 @@ class Room:
                 self.action(p["pid"], kind, idx)
 
     def left(self):
-        if self.phase != "battle" or not self.deadline:
+        if self.phase not in ("battle", "select") or not self.deadline:
             return None
         return max(0.0, self.deadline - time.time())
 
@@ -534,6 +580,8 @@ class Room:
         return None
 
     def need(self, seat):
+        if self.phase == "select":
+            return "wait" if self.players[seat]["pick"] is not None else "pick"
         if self.phase != "battle":
             return None
         if self.pending:
@@ -941,6 +989,46 @@ class Room:
         if not done:
             self.say("그러나 아무 일도 일어나지 않았다 (이 기술의 효과는 아직 구현되지 않았어요)")
 
+    # -- 팀 공개 화면 --
+    def _select_view(self, seat):
+        """seat 가 None 이면 관전자. 상대(관전자는 양쪽) 포켓몬은 공개 정보만: 이름·레벨·타입·그림."""
+
+        def public(m):
+            return {
+                "name": m["name"],
+                "level": m["level"],
+                "types": m["types"],
+                "front": m["front"],
+                "gender": m["gender"],
+            }
+
+        def mine(m):
+            return dict(
+                public(m),
+                abilityName=m["abilityName"],
+                stats=m["stats"],
+                moves=[
+                    {"name": mv["name"], **{k: move_data(mv["slug"])[k] for k in ("type", "cls", "power", "acc")}}
+                    for mv in m["moves"]
+                ],
+            )
+
+        out = {
+            "limit": SELECT_SECONDS,
+            "battleSize": BATTLE_SIZE,
+            "players": [
+                {
+                    "name": p["name"],
+                    "chosen": p["pick"] is not None,
+                    "roster": [(mine if i == seat else public)(m) for m in p["roster"]],
+                }
+                for i, p in enumerate(self.players)
+            ],
+        }
+        if seat is not None:
+            out["myPick"] = self.players[seat]["pick"]
+        return out
+
     # -- 관전 화면에 보낼 상태 --
     def spectate(self, known_v, since=-1):
         """관전자용. 누구 편도 아니므로 양쪽 모두 공개 정보만 (체력은 %, 기술·PP·교체 대기 포켓몬 정보 없음).
@@ -948,6 +1036,18 @@ class Room:
         with self.lock:
             if known_v == self.v:
                 return {"same": True, "v": self.v, "left": self.left()}
+            if self.phase == "select":
+                return {
+                    "v": self.v,
+                    "phase": "select",
+                    "seat": 0,
+                    "names": [p["name"] for p in self.players],
+                    "need": "watch",
+                    "left": self.left(),
+                    "limit": SELECT_SECONDS,
+                    "log": [],
+                    "select": self._select_view(None),
+                }
 
             def public(snap):
                 if not snap:
@@ -986,6 +1086,18 @@ class Room:
                 return {"gone": True}
             if known_v == self.v:
                 return {"same": True, "v": self.v, "left": self.left()}
+            if self.phase == "select":
+                return {
+                    "v": self.v,
+                    "phase": "select",
+                    "seat": seat,
+                    "names": [p["name"] for p in self.players],
+                    "need": self.need(seat),
+                    "left": self.left(),
+                    "limit": SELECT_SECONDS,
+                    "log": [],
+                    "select": self._select_view(seat),
+                }
             out = {
                 "v": self.v,
                 "phase": self.phase,

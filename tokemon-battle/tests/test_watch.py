@@ -33,8 +33,10 @@ def c(app_main: ModuleType, monkeypatch):
 
 def _battle(c):
     code = c.post("/api/create", json={"size": 1}).json()["code"]
-    pa = c.post("/api/join", json={"code": code, "name": "에이", "team": [_mon("A")]}).json()["pid"]
-    pb = c.post("/api/join", json={"code": code, "name": "비", "team": [_mon("B")]}).json()["pid"]
+    pa = c.post("/api/join", json={"code": code, "name": "에이", "team": [_mon("A")] * 3}).json()["pid"]
+    pb = c.post("/api/join", json={"code": code, "name": "비", "team": [_mon("B")] * 3}).json()["pid"]
+    for pid in (pa, pb):
+        c.post("/api/choose", json={"code": code, "pid": pid, "picks": [0, 1, 2]})
     return code, pa, pb
 
 

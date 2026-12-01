@@ -15,6 +15,7 @@ Routes:
     POST /api/join       방에 들어가기 {code, name, team} -> {pid}
     GET  /api/state      대전 상태 ?code=&pid=&v=&l=
     GET  /api/watch      관전 ?code=&v=&l=&w=  (공개 정보만)
+    POST /api/choose     팀 공개 후 싸울 3마리 고르기 {code, pid, picks}
     POST /api/action     기술/교체 고르기 {code, pid, kind, index}
     POST /api/leave      방 비우고 나가기 {code, pid} (대전 중이면 기권패)
     GET  /rs/{key}       참가자가 보낸 스프라이트
@@ -188,7 +189,9 @@ def rooms() -> dict:
     battles = [
         {"code": m["code"], "size": m["size"], "names": m.get("names") or [], "turn": m.get("turn", 0)}
         for m in metas
-        if m.get("phase") in ("loading", "battle") and len(m.get("names") or []) == 2 and now - m.get("ts", 0) < 300
+        if m.get("phase") in ("select", "loading", "battle")
+        and len(m.get("names") or []) == 2
+        and now - m.get("ts", 0) < 300
     ]
     return {"rooms": out[:30], "battles": battles[:30]}
 
@@ -258,7 +261,7 @@ def state(code: str = "", pid: str = "", v: int = 0, l: int = -1) -> dict:  # no
 def _load_ticked(code: str):
     """방을 꺼낸다. 제한 시간이 지났으면 대신 골라 준다 (원본의 백그라운드 ticker 역할)."""
     room = store.load(code)
-    if room is not None and room.phase == "battle" and room.deadline and time.time() >= room.deadline:
+    if room is not None and room.phase in ("battle", "select") and room.deadline and time.time() >= room.deadline:
 
         def tick(r):
             r.tick()
@@ -304,6 +307,15 @@ async def action(request: Request) -> dict:
     return {"ok": True}
 
 
+@app.post("/api/choose")
+async def choose(request: Request) -> dict:
+    """팀 공개 후 싸울 3마리 고르기 {code, pid, picks: [데려온 포켓몬 번호 3개, 첫 번째가 선발]}"""
+    body = await _body(request)
+    code = _code(body.get("code"))
+    await run_in_threadpool(_mutate, code, lambda room: room.choose(body.get("pid"), body.get("picks")))
+    return {"ok": True}
+
+
 @app.post("/api/leave")
 async def leave(request: Request) -> dict:
     body = await _body(request)
@@ -318,8 +330,8 @@ def _leave_room(code: str, pid) -> None:
         seat = room.seat_of(pid) if room is not None else None
         if seat is None:
             return
-        if room.phase == "battle" and len(room.players) == 2:
-            room.winner = 1 - seat  # 대전 중에 나가면 기권패
+        if room.phase in ("select", "battle") and len(room.players) == 2:
+            room.winner = 1 - seat  # 팀 공개 뒤나 대전 중에 나가면 기권패 (상대 팀 보고 도망가기 방지)
             _record(room, "forfeit")
         store.delete(code)
 

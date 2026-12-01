@@ -36,9 +36,11 @@ def test_full_battle(app_main: ModuleType) -> None:
     code = c.post("/api/create", json={"size": 1}).json()["code"]
     assert any(r["code"] == code for r in c.get("/api/rooms").json()["rooms"]) is False  # 아직 아무도 없음
 
-    a = c.post("/api/join", json={"code": code, "name": "A", "team": [_mon("A", ["thunderbolt"])]}).json()["pid"]
+    a = c.post("/api/join", json={"code": code, "name": "A", "team": [_mon("A", ["thunderbolt"])] * 3}).json()["pid"]
     assert any(r["code"] == code for r in c.get("/api/rooms").json()["rooms"])
-    b = c.post("/api/join", json={"code": code, "name": "B", "team": [_mon("B", ["tackle"])]}).json()["pid"]
+    b = c.post("/api/join", json={"code": code, "name": "B", "team": [_mon("B", ["tackle"])] * 3}).json()["pid"]
+    for pid in (a, b):  # 팀 공개 후 3마리 고르기
+        assert c.post("/api/choose", json={"code": code, "pid": pid, "picks": [0, 1, 2]}).status_code == 200
 
     st = c.get("/api/state", params={"code": code, "pid": a}).json()
     assert st["phase"] == "battle" and st["need"] == "move"
@@ -46,7 +48,7 @@ def test_full_battle(app_main: ModuleType) -> None:
     assert sprite.startswith("/rs/")
     assert c.get(sprite).headers["content-type"] == "image/gif"
 
-    for _ in range(60):
+    for _ in range(200):
         st = c.get("/api/state", params={"code": code, "pid": a}).json()
         if st["phase"] == "ended":
             break
@@ -57,6 +59,10 @@ def test_full_battle(app_main: ModuleType) -> None:
                     c.post("/api/action", json={"code": code, "pid": pid, "kind": "move", "index": 0}).status_code
                     == 200
                 )
+            elif s.get("need") == "switch":  # 기절하면 남은 포켓몬으로 교체
+                t = s["you"]["team"]
+                i = next(j for j, m in enumerate(t) if m["hp"] > 0 and j != s["you"]["active"])
+                c.post("/api/action", json={"code": code, "pid": pid, "kind": "switch", "index": i})
     assert st["phase"] == "ended" and st["winner"] in ("you", "opp", "draw")
 
     # 바뀐 게 없으면 가벼운 응답
@@ -73,4 +79,6 @@ def test_bad_inputs(app_main: ModuleType) -> None:
     assert c.get("/api/room", params={"code": "ZZZZ"}).status_code == 404
     code = c.post("/api/create", json={"size": 2}).json()["code"]
     r = c.post("/api/join", json={"code": code, "name": "A", "team": [_mon("A", ["tackle"])]})
-    assert r.status_code == 400 and "2마리" in r.json()["error"]
+    assert r.status_code == 400 and "3~6마리" in r.json()["error"]
+    r = c.post("/api/join", json={"code": code, "name": "A", "team": [_mon("A", ["tackle"])] * 7})
+    assert r.status_code == 400

@@ -39,7 +39,7 @@ def test_list_does_not_scan(env, monkeypatch):
     orig = b.keys
     monkeypatch.setattr(b, "keys", lambda prefix: calls.append(prefix) or orig(prefix))
     code = c.post("/api/create", json={"size": 1}).json()["code"]
-    c.post("/api/join", json={"code": code, "name": "세진", "team": [_mon()]})
+    c.post("/api/join", json={"code": code, "name": "세진", "team": [_mon()] * 3})
     rooms = c.get("/api/rooms").json()["rooms"]
     assert [r["code"] for r in rooms] == [code] and rooms[0]["host"] == "세진"
     assert calls == []  # 그 뒤로는 SCAN 없음
@@ -48,7 +48,7 @@ def test_list_does_not_scan(env, monkeypatch):
 def test_closed_and_expired_rooms_leave_list(env):
     c, store = env
     code = c.post("/api/create", json={"size": 1}).json()["code"]
-    pid = c.post("/api/join", json={"code": code, "name": "A", "team": [_mon()]}).json()["pid"]
+    pid = c.post("/api/join", json={"code": code, "name": "A", "team": [_mon()] * 3}).json()["pid"]
     c.post("/api/leave", json={"code": code, "pid": pid})
     assert c.get("/api/rooms").json()["rooms"] == []
     # 만료된 항목은 목록을 읽을 때 정리된다
