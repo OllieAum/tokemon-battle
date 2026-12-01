@@ -24,6 +24,9 @@ from modules.config import get_settings
 from . import store
 
 KV_TTL = 10 * 365 * 24 * 3600
+EV_STATS = ("hp", "atk", "def", "spa", "spd", "spe")
+EV_MAX_STAT = 252  # 노력값: 한 능력치 최대
+EV_MAX_TOTAL = 510  # 노력값: 합계 최대
 CACHE_SEC = 5.0
 
 
@@ -70,6 +73,27 @@ class PlaydbRecords:
                 if not exists:
                     pdb.insert_row("players", {"uid": uid, "name": name})
 
+    def evs(self, uid: str) -> dict[str, dict[str, int]]:
+        with self._client() as pdb:
+            rows = pdb.query(
+                "SELECT mon, hp, atk, def, spa, spd, spe FROM evs WHERE uid = %s LIMIT 1000", [uid]
+            ).records
+        return {r["mon"]: {k: int(r[k] or 0) for k in EV_STATS} for r in rows}
+
+    def set_evs(self, uid: str, mon: str, ev: dict[str, int]) -> None:
+        vals = [int(ev.get(k, 0)) for k in EV_STATS]
+        with self._client() as pdb:
+            n = pdb.query(
+                "UPDATE evs SET hp = %s, atk = %s, def = %s, spa = %s, spd = %s, spe = %s, updated_at = NOW() "
+                "WHERE uid = %s AND mon = %s",
+                [*vals, uid, mon],
+            )
+            if (
+                not n.affected_rows
+                and not pdb.query("SELECT id FROM evs WHERE uid = %s AND mon = %s", [uid, mon]).records
+            ):
+                pdb.insert_row("evs", {"uid": uid, "mon": mon, **dict(zip(EV_STATS, vals, strict=True))})
+
     def badges(self, uid: str) -> dict[int, str]:
         with self._client() as pdb:
             rows = pdb.query("SELECT gym, created_at FROM badges WHERE uid = %s", [uid]).records
@@ -87,6 +111,7 @@ class KVRecords:
     M_KEY = store.PREFIX + "rec:matches"
     N_KEY = store.PREFIX + "rec:names"
     B_KEY = store.PREFIX + "rec:badges"
+    E_KEY = store.PREFIX + "rec:evs"
 
     def _get(self, key, default):
         raw = store.backend().get(key)
@@ -112,6 +137,15 @@ class KVRecords:
 
     def badges(self, uid: str) -> dict[int, str]:
         return {int(k): v for k, v in self._get(self.B_KEY, {}).get(uid, {}).items()}
+
+    def evs(self, uid: str) -> dict[str, dict[str, int]]:
+        return self._get(self.E_KEY, {}).get(uid, {})
+
+    def set_evs(self, uid: str, mon: str, ev: dict[str, int]) -> None:
+        with store.backend().lock(store.PREFIX + "lock:rec"):
+            alle = self._get(self.E_KEY, {})
+            alle.setdefault(uid, {})[mon] = {k: int(ev.get(k, 0)) for k in EV_STATS}
+            store.backend().set(self.E_KEY, json.dumps(alle, ensure_ascii=False).encode(), KV_TTL)
 
     def add_badge(self, uid: str, gym: int) -> None:
         with store.backend().lock(store.PREFIX + "lock:rec"):
@@ -260,6 +294,36 @@ def badges(uid: str) -> dict[int, str]:
     if not uid:
         return {}
     return backend().badges(uid)
+
+
+def evs(uid: str) -> dict[str, dict[str, int]]:
+    """내 포켓몬별 노력값: PokeTokenBar 도감 id -> {hp, atk, ...}"""
+    if not uid:
+        return {}
+    return backend().evs(uid)
+
+
+def cap_evs(cur: dict, gains: dict) -> tuple[dict, dict]:
+    """노력값을 더한다. 한 능력치 252, 합계 510 을 넘지 않게 자른다. (새 값, 실제로 오른 양)"""
+    new = {k: int(cur.get(k, 0)) for k in EV_STATS}
+    applied = {}
+    for k in EV_STATS:
+        g = int(gains.get(k, 0))
+        room = min(EV_MAX_STAT - new[k], EV_MAX_TOTAL - sum(new.values()))
+        g = max(0, min(g, room))
+        if g:
+            new[k] += g
+            applied[k] = g
+    return new, applied
+
+
+def add_evs(uid: str, mon: str, gains: dict) -> tuple[dict, dict]:
+    if not uid or not mon:
+        return {}, {}
+    new, applied = cap_evs(backend().evs(uid).get(mon, {}), gains)
+    if applied:
+        backend().set_evs(uid, mon, new)
+    return new, applied
 
 
 def add_badge(uid: str, gym: int) -> bool:

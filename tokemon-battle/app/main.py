@@ -19,6 +19,8 @@ Routes:
     POST /api/action     기술/교체 고르기 {code, pid, kind, index}
     GET  /api/gyms       연습 모드 체육관 목록과 내 뱃지
     POST /api/practice   연습 대전 시작 {gym, name, team} -> {code, pid}
+    POST /api/training   트레이닝 시작 {name, team} -> {code, pid} (무작위 타입 야생 포켓몬)
+    GET  /api/evs        내 포켓몬별 노력값
     POST /api/leave      방 비우고 나가기 {code, pid} (대전 중이면 기권패)
     GET  /rs/{key}       참가자가 보낸 스프라이트
 """
@@ -108,6 +110,10 @@ def _record(room, reason: str) -> None:
     if getattr(room, "recorded", False) or len(room.players) != 2:
         return
     room.recorded = True
+    if getattr(room, "practice", None) == practice.TRAINING:
+        if room.winner == 0 and reason == "finish":
+            _award_evs(room)
+        return
     if getattr(room, "practice", None):
         if room.winner == 0 and reason == "finish":
             try:
@@ -122,6 +128,23 @@ def _record(room, reason: str) -> None:
         records.record_match(p1, p2, winner, room.size, room.turn, reason)
     except Exception as e:  # noqa: BLE001
         logger.error("tokemon-battle: 전적 저장 실패 {}: {}", room.code, e)
+
+
+def _award_evs(room) -> None:
+    """트레이닝 승리: 쓰러뜨린 야생 포켓몬의 노력값을 대전에 나간 내 포켓몬 모두에게 준다."""
+    me = room.players[0]
+    gains = practice.ev_gains(room.players[1]["team"])
+    result = []
+    for m in me["team"]:
+        if not m.get("went") or not m.get("key"):
+            continue
+        try:
+            new, applied = records.add_evs(me.get("uid", ""), m["key"], gains)
+        except Exception as e:  # noqa: BLE001
+            logger.error("tokemon-battle: 노력값 저장 실패 {}: {}", room.code, e)
+            continue
+        result.append({"name": m["name"], "gained": applied, "evs": new})
+    room.ev_result = result
 
 
 def _uid(request: Request) -> str:
@@ -246,7 +269,8 @@ async def join(request: Request) -> dict:
     code = _code(body.get("code"))
     uid, name = _uid(request), (str(body.get("name") or "").strip() or _login_name(request))[:12]
     boost = practice.boost_types(await run_in_threadpool(_badges_safe, uid))
-    pid = await run_in_threadpool(_mutate, code, lambda room: room.join(name, body.get("team"), uid, boost))
+    team = await run_in_threadpool(_with_evs, body.get("team"), uid)
+    pid = await run_in_threadpool(_mutate, code, lambda room: room.join(name, team, uid, boost))
     try:
         await run_in_threadpool(records.set_name, uid, name)
     except Exception as e:  # noqa: BLE001
@@ -276,6 +300,9 @@ def state(code: str = "", pid: str = "", v: int = 0, l: int = -1) -> dict:  # no
     out = dict(room.view(pid, v, since), watchers=store.watchers(code))
     if getattr(room, "practice", None) and not out.get("gone"):
         out["practice"] = {
+            "kind": "training" if room.practice == practice.TRAINING else "gym",
+            "type": getattr(room, "training_type", ""),
+            "evResult": getattr(room, "ev_result", None),
             "gym": room.practice,
             "badge": getattr(room, "practice_badge", ""),
             "leader": room.players[1]["name"] if len(room.players) > 1 else "",
@@ -387,7 +414,74 @@ async def start_practice(request: Request) -> dict:
         raise Fail("앞 체육관의 뱃지를 먼저 얻어야 도전할 수 있어요.")
     name = (str(body.get("name") or "").strip() or _login_name(request))[:12]
     team = practice.at_practice_level(body.get("team") if isinstance(body.get("team"), list) else [])
+    team = await run_in_threadpool(_with_evs, team, uid)
     return await run_in_threadpool(_create_practice, g, name, team, uid, practice.boost_types(earned))
+
+
+def _with_evs(team, uid: str):
+    """데려온 포켓몬에 저장된 노력값을 채운다. 화면에서 보낸 노력값·노력값 보상은 버린다."""
+    if not isinstance(team, list):
+        return team
+    try:
+        saved = records.evs(uid) if uid else {}
+    except Exception:  # noqa: BLE001
+        saved = {}
+    out = []
+    for r in team:
+        if not isinstance(r, dict):
+            continue
+        key = str(r.get("uid") or "")[:64]
+        r = {k: v for k, v in r.items() if k not in ("evs", "ey", "key")}
+        out.append(dict(r, key=key, evs=saved.get(key, {})))
+    return out
+
+
+@app.post("/api/training")
+async def start_training(request: Request) -> dict:
+    """트레이닝 시작 {name, team} -> {code, pid}. 무작위 타입 야생 포켓몬 4마리 중 3마리와 싸운다."""
+    body = await _body(request)
+    uid = _uid(request)
+    name = (str(body.get("name") or "").strip() or _login_name(request))[:12]
+    team = practice.at_practice_level(body.get("team") if isinstance(body.get("team"), list) else [])
+    team = await run_in_threadpool(_with_evs, team, uid)
+    boost = practice.boost_types(await run_in_threadpool(_badges_safe, uid))
+    return await run_in_threadpool(_create_training, name, team, uid, boost)
+
+
+def _create_training(name: str, team: list, uid: str, boost: list) -> dict:
+    t, wild = practice.training_team()
+    code = _new_code()
+    with store.lock(code):
+        room = engine.Room(code)
+        room.practice, room.practice_smart = practice.TRAINING, practice.TRAINING_SMART
+        room.training_type = t
+        room.practice_hello = "야생 %s 타입 포켓몬들이 나타났다!" % practice.TYPE_KO.get(t, t)
+        try:
+            pid = room.join(name, team, uid, boost)
+            room.join("야생 포켓몬", wild, "")
+            practice.bot_step(room)
+        except ValueError as e:
+            store.delete(code)
+            raise Fail(str(e)) from e
+        store.save(room)
+    return {"code": code, "pid": pid}
+
+
+def _new_code() -> str:
+    for _ in range(20):
+        code = "".join(secrets.choice(CODE_CHARS) for _ in range(4))
+        if store.reserve(code):
+            return code
+    raise Fail("방을 만들지 못했어요. 다시 시도해 주세요.", 503)
+
+
+@app.get("/api/evs")
+def get_evs(request: Request) -> dict:
+    """내 포켓몬별 노력값 (PokeTokenBar 도감 id -> {hp, atk, ...})"""
+    try:
+        return {"evs": records.evs(_uid(request)), "maxStat": records.EV_MAX_STAT, "maxTotal": records.EV_MAX_TOTAL}
+    except Exception as e:  # noqa: BLE001
+        raise Fail("노력값을 불러오지 못했어요.", 503) from e
 
 
 def _badges_safe(uid: str) -> dict:
@@ -398,12 +492,7 @@ def _badges_safe(uid: str) -> dict:
 
 
 def _create_practice(g: dict, name: str, team: list, uid: str, boost: list) -> dict:
-    for _ in range(20):
-        code = "".join(secrets.choice(CODE_CHARS) for _ in range(4))
-        if store.reserve(code):
-            break
-    else:
-        raise Fail("방을 만들지 못했어요. 다시 시도해 주세요.", 503)
+    code = _new_code()
     with store.lock(code):
         room = engine.Room(code)
         room.practice, room.practice_smart, room.practice_hello = g["no"], g["smart"], g["hello"]
