@@ -938,12 +938,34 @@ function placeholder(m){
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><circle cx="48" cy="52" r="34" fill="${c}" opacity=".85"/><text x="48" y="64" font-size="32" text-anchor="middle" fill="#fff" font-family="sans-serif" font-weight="700">${ch.replace(/[<&>"]/g, '')}</text></svg>`;
   return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
 }
-function monSrc(m, back){
+/* 그림 후보를 순서대로: 대전에 보낸 그림 → 내 폴더의 같은 포켓몬 → PokeTokenBar 가 그림을 받는 곳(PokeAPI sprites)
+   → 타입 색 동그라미. 앞 후보가 안 열리면 data-alt 의 다음 후보로 넘어간다 (아래 error 처리). */
+const SPRITE_CDN = 'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon';
+function monSrcs(m, back){
   const p = back ? (m.back || m.front) : m.front;
-  if(p) return img(p);
-  if(m.id != null && files){ const u = spriteURL(`${m.id}-a.gif`) || spriteURL(`${m.id}-s.png`); if(u) return u; }
-  return placeholder(m);
+  if(p) return [img(p)];
+  const out = [];
+  if(m.id != null && files){
+    const u = back ? (spriteURL(`${m.id}-back-a.gif`) || spriteURL(`${m.id}-back-s.png`)) : (spriteURL(`${m.id}-a.gif`) || spriteURL(`${m.id}-s.png`));
+    if(u) out.push(u);
+  }
+  if(m.id){  // PokeTokenBar 의 {번호}-a.gif / {번호}-s.png 와 같은 파일
+    out.push(back ? `${SPRITE_CDN}/versions/generation-v/black-white/animated/back/${m.id}.gif` : `${SPRITE_CDN}/versions/generation-v/black-white/animated/${m.id}.gif`);
+    out.push(back ? `${SPRITE_CDN}/back/${m.id}.png` : `${SPRITE_CDN}/${m.id}.png`);
+  }
+  out.push(placeholder(m));
+  return out;
 }
+const monSrc = (m, back) => monSrcs(m, back)[0];
+const monAlt = (m, back) => monSrcs(m, back).slice(1).join('|');
+// 그림이 안 열리면 다음 후보로 (data-alt 에 '|' 로 이어 둔 목록)
+document.addEventListener('error', e => {
+  const t = e.target;
+  if(!t || t.tagName !== 'IMG' || !t.dataset.alt) return;
+  const [next, ...rest] = t.dataset.alt.split('|');
+  t.dataset.alt = rest.join('|');
+  if(next){ t.dataset.src = next; t.src = next; }
+}, true);
 
 /* ---------- 전광판: 최근 일반 대전 결과 (화면이 바뀌어도 맨 위에 계속) ---------- */
 let tickerTop = null;
@@ -1255,10 +1277,10 @@ function renderSelect(){
   const n = Math.min(sel.battleSize || BATTLE_N, ((sel.players[seat ?? 0] || {}).roster || []).length);
   const card = (m, i, opts) => {
     const ord = opts.order ? opts.order.indexOf(i) : -1;
-    const u = monSrc(m);
+    const u = monSrc(m), ua = monAlt(m);
     const mu = opts.opp ? matchup(m, opts.opp) : null;
     return `<${opts.click ? 'button' : 'div'} class="c ${ord >= 0 ? 'on' : ''}" ${opts.click ? `data-p="${i}" ${opts.disabled ? 'disabled' : ''}` : ''}>
-      ${ord >= 0 ? `<span class="ord">${ord + 1}</span>` : ''}${u ? `<img src="${esc(u)}" alt="">` : ''}
+      ${ord >= 0 ? `<span class="ord">${ord + 1}</span>` : ''}${u ? `<img src="${esc(u)}" data-alt="${esc(ua)}" alt="">` : ''}
       <div class="nm">${esc(m.name)}</div><div class="sub" style="margin:0;font-size:12px">Lv.${m.level}${m.abilityName ? ' · ' + esc(m.abilityName) : ''}</div>
       <div class="chips">${m.types.map(chip).join('')}</div>
       ${m.moves ? `<div class="mvs">${m.moves.map(mv => `<span style="color:${(TYPE[mv.type] || [])[1] || 'inherit'}">●</span> ${esc(mv.name)}`).join('<br>')}</div>` : ''}
@@ -1356,8 +1378,8 @@ function applySnap(snap, instant){
       ? `<span>${esc(m.trainer)}</span><div class="dots" aria-label="상대 남은 포켓몬">${m.bench.map(x => `<b class="${x ? 'x' : ''}"></b>`).join('')}</div>`
       : `<span>특성 ${esc(m.ability)}</span>`;
     const el = spr(side), im = el.querySelector('img');
-    const src = side === 'you' ? monSrc(m, true) : monSrc(m);
-    if(im.dataset.src !== src){ im.dataset.src = src; if(src) im.src = src; else im.removeAttribute('src'); }
+    const back = side === 'you', src = monSrc(m, back);
+    if(im.dataset.want !== src){ im.dataset.want = src; im.dataset.src = src; im.dataset.alt = monAlt(m, back); im.src = src; }
     im.alt = m.name;
     im.classList.toggle('mirror', side === 'you' && !m.back);
     if(instant) el.style.opacity = m.ft ? 0 : 1;
