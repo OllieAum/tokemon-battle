@@ -111,3 +111,13 @@ def test_current_move_names_use_korean(app_main):
     engine = importlib.import_module(app_main.__name__.rsplit(".", 1)[0] + ".engine")
     m = engine.build_mon({"id": 25, "moves": [{"slug": "gyro-ball", "name": "gyro ball"}]}, lambda d: None)
     assert m["moves"][0]["name"] == "자이로볼"
+
+
+def test_pool_endpoint(app_main):
+    c = TestClient(app_main.app)
+    r = c.get("/api/pool", params={"id": 25, "level": 10, "cur": "tackle,thunderbolt"}).json()["pool"]
+    slugs = [m["slug"] for m in r]
+    assert slugs[:2] == ["tackle", "thunderbolt"] and r[0]["lv"] == 0 and r[0]["name"] == "몸통박치기"
+    assert "thunder-shock" in slugs and "thunder" not in slugs
+    assert {"type", "power", "cls", "pp", "acc"} <= set(r[2])
+    assert c.get("/api/pool", params={"id": 25, "cur": "<bad>"}).status_code == 200
