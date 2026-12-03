@@ -127,7 +127,7 @@ def bot_team(g):
 
 def at_practice_level(team):
     """연습에서는 내 포켓몬도 Lv.50 으로 맞춘다 (원본은 바꾸지 않는다)."""
-    return [dict(r, level=PRACTICE_LEVEL) if isinstance(r, dict) else r for r in team]
+    return [dict(r, level=PRACTICE_LEVEL, learnLevel=r.get("level")) if isinstance(r, dict) else r for r in team]
 
 
 # ----------------------------------------------------------------------------
