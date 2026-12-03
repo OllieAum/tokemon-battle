@@ -27,6 +27,10 @@ MODES = ("", "today")  # "" = 기본(6마리 데려가 3마리), today = 오늘 
 TURN_SECONDS = 20.0  # 한 번 고르는 데 주는 시간
 SELECT_SECONDS = 60.0  # 팀 공개 후 3마리를 고르는 시간
 BADGE_BOOST = 1.1  # 체육관 뱃지 타입 기술의 위력 배율 (뱃지 하나당 그 타입)
+# 자주 쓰는 포켓몬: 함께 나간 대전이 BOND_MIN 번 이상이면, 쓰러질 공격을 BOND_CHANCE 확률로 HP 1 로 버틴다
+# (원작 6~7세대 "사랑"·레츠고 이후 "친밀도" 효과. 횟수는 서버가 저장한 값만 쓴다)
+BOND_MIN = 10
+BOND_CHANCE = 0.001
 MOVE_API = "https://pokeapi.co/api/v2/move/"
 
 STATS = ["hp", "atk", "def", "spa", "spd", "spe"]
@@ -374,6 +378,7 @@ def build_mon(raw, store):
             k: clamp_int(v, 0, 3, 0) for k, v in (raw.get("ey") or {}).items() if k in STATS
         },  # 쓰러뜨리면 주는 노력값
         "went": False,  # 대전에 한 번이라도 나갔는지 (트레이닝 노력값은 나간 포켓몬만)
+        "bond": clamp_int(raw.get("bond"), 0, 10**6, 0),  # 함께 나간 대전 수 (main 이 저장된 값으로 채움)
     }
     # 연습에서는 레벨을 50 으로 맞추지만, 배운 기술은 원래 레벨 기준
     m["pool"] = move_pool(m["id"], clamp_int(raw.get("learnLevel"), 1, 100, level), moves)
@@ -852,6 +857,22 @@ class Room:
             dmg *= 0.5
         return max(1, int(dmg)), crit
 
+    @staticmethod
+    def _hurt(m, dmg):
+        """기술 피해를 준다. 자주 쓰는 포켓몬은 아주 드물게 HP 1 로 버틴다. 버텼으면 True."""
+        if dmg >= m["hp"] > 0 and m.get("bond", 0) >= BOND_MIN and random.random() < BOND_CHANCE:
+            m["hp"] = 1
+            return True
+        m["hp"] = max(0, m["hp"] - dmg)
+        return False
+
+    def _say_endure(self, seat):
+        self.say(
+            "%s 트레이너를 실망시키지 않기 위해 버텼다!" % josa(self.nm(seat), "은", "는"),
+            "eff",
+            fx={"k": "endure", "s": seat},
+        )
+
     def _use_move(self, seat, idx):
         u, t = self.act(seat), self.act(1 - seat)
         if u["hp"] <= 0:
@@ -891,8 +912,10 @@ class Room:
                 self.say("%s 혼란해 있다" % whoT, fx={"k": "status", "s": seat, "c": "conf"})
                 if random.random() < 1 / 3:
                     dmg, _ = self._damage(u, u, {"cls": "physical", "crit": 0}, 40, None, 1)
-                    u["hp"] = max(0, u["hp"] - dmg)
+                    endured = self._hurt(u, dmg)
                     self.say("영문도 모른 채 자신을 공격했다", fx={"k": "hit", "s": seat, "t": "normal", "eff": 1})
+                    if endured:
+                        self._say_endure(seat)
                     return
 
         # 기술 고르기
@@ -984,11 +1007,11 @@ class Room:
                 self.say("%s에게는 효과가 없는 것 같다" % foe)
                 return
             before = t["hp"]
-            hits, any_crit = 1, False
+            hits, any_crit, endured = 1, False, False
             if d["cat"] == "ohko":
-                t["hp"] = 0
+                endured = self._hurt(t, t["hp"])
             elif slug == "psywave":
-                t["hp"] = max(0, t["hp"] - max(1, u["level"] * random.randint(50, 150) // 100))
+                endured = self._hurt(t, max(1, u["level"] * random.randint(50, 150) // 100))
             else:
                 power = d["power"]
                 if slug == "gyro-ball":
@@ -1001,7 +1024,7 @@ class Room:
                 for _ in range(n):
                     dmg, crit = self._damage(u, t, d, power, mtype, eff)
                     any_crit = any_crit or crit
-                    t["hp"] = max(0, t["hp"] - dmg)
+                    endured = self._hurt(t, dmg) or endured
                     hits += 1
                     if t["hp"] <= 0:
                         break
@@ -1028,6 +1051,8 @@ class Room:
                 self.say("효과가 별로인 듯하다", "eff")
             if hits > 1:
                 self.say("%d번 맞았다" % hits)
+            if endured and t["hp"] > 0:
+                self._say_endure(1 - seat)
 
             if slug == "struggle":
                 u["hp"] = max(0, u["hp"] - max(1, u["stats"]["hp"] // 4))
