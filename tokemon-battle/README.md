@@ -63,6 +63,7 @@ PokeTokenBar에서 모은 포켓몬으로 사내 동료와 턴제 대전을 하�
 - 연습 모드 탭의 트레이닝: 서버가 타입 하나를 무작위로 골라 그 타입 야생 포켓몬 4마리(Lv.50, 개체값·성격 무작위)를 내보낸다. 3마리를 골라 싸운다.
 - 이기면 대전에 나간 내 포켓몬 모두가 쓰러뜨린 포켓몬들의 노력값(원작 데이터 1~3) × 4 를 얻는다. 한 능력치 최대 252, 합계 최대 510.
 - 노력값은 모든 대전(일반·체육관·트레이닝)의 능력치에 반영: (2×종족값 + 개체값 + 노력값/4) × 레벨/100. 서버가 저장된 값(playdb `evs`, 없으면 Redis)을 넣고, 화면에서 보낸 값은 버린다.
+- 자주 쓰는 포켓몬: 끝난 대전(일반·체육관·트레이닝, 기권 포함)마다 나간 포켓몬의 함께한 대전 수를 1 올린다 (playdb `bonds`, 없으면 Redis). 10번 이상 나간 포켓몬은 쓰러질 기술 피해(혼란 자해 포함, 상태이상·반동 제외)를 0.1% 확률로 HP 1 남기고 버틴다: `○○는 트레이너를 실망시키지 않기 위해 버텼다!` (원작 6~7세대 사랑·레츠고 이후 친밀도 효과, `engine.BOND_MIN`·`BOND_CHANCE`). 횟수는 서버가 저장한 값만 쓴다.
 - 야생 포켓몬 데이터: `tools/gen_species.py` 로 PokeAPI 공개 CSV 에서 만든 `app/species.json` (전설·환상 제외 923마리, 엔진에서 동작하는 레벨업 기술 4개).
 - 트레이닝은 전적·레이팅에 남지 않는다.
 
@@ -95,6 +96,7 @@ PokeTokenBar에서 모은 포켓몬으로 사내 동료와 턴제 대전을 하�
 - 저장소: `PLAYDB_DATABASE_ID`·`PLAYDB_TOKEN` 이 있으면 playdb, 없으면 Redis(임시). playdb 테이블:
   - `players`: id BIGINT PK auto, uid VARCHAR(120) UNIQUE, name VARCHAR(24), updated_at DATETIME
   - `matches`: id BIGINT PK auto, created_at DATETIME, p1 VARCHAR(120), p2 VARCHAR(120), winner VARCHAR(120) NULL, size TINYINT, turns INT, reason VARCHAR(12)
+  - `bonds`: id BIGINT PK auto, uid VARCHAR(120), mon VARCHAR(64), battles INT, updated_at DATETIME (index uid, mon)
 
 ## 사용량 (나만 보는 대시보드)
 

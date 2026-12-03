@@ -138,6 +138,7 @@ def _record(room, reason: str) -> None:
     if getattr(room, "recorded", False) or len(room.players) != 2:
         return
     room.recorded = True
+    _count_bonds(room)
     if getattr(room, "practice", None) == practice.TRAINING:
         if room.winner == 0 and reason == "finish":
             _award_evs(room)
@@ -156,6 +157,15 @@ def _record(room, reason: str) -> None:
         records.record_match(p1, p2, winner, room.size, room.turn, reason)
     except Exception as e:  # noqa: BLE001
         logger.error("tokemon-battle: 전적 저장 실패 {}: {}", room.code, e)
+
+
+def _count_bonds(room) -> None:
+    """끝난 대전(일반·체육관·트레이닝, 기권 포함)에 나간 내 포켓몬마다 함께한 대전 수를 1 올린다."""
+    for p in room.players:
+        try:
+            records.add_bonds(p.get("uid", ""), [m.get("key", "") for m in p["team"] if m.get("went")])
+        except Exception as e:  # noqa: BLE001
+            logger.error("tokemon-battle: 대전 수 저장 실패 {}: {}", room.code, e)
 
 
 def _award_evs(room) -> None:
@@ -562,20 +572,24 @@ async def start_practice(request: Request) -> dict:
 
 
 def _with_evs(team, uid: str):
-    """데려온 포켓몬에 저장된 노력값을 채운다. 화면에서 보낸 노력값·노력값 보상은 버린다."""
+    """데려온 포켓몬에 저장된 노력값·함께한 대전 수를 채운다. 화면에서 보낸 값과 노력값 보상은 버린다."""
     if not isinstance(team, list):
         return team
     try:
         saved = records.evs(uid) if uid else {}
     except Exception:  # noqa: BLE001
         saved = {}
+    try:
+        bonds = records.bonds(uid) if uid else {}
+    except Exception:  # noqa: BLE001
+        bonds = {}
     out = []
     for r in team:
         if not isinstance(r, dict):
             continue
         key = str(r.get("uid") or "")[:64]
-        r = {k: v for k, v in r.items() if k not in ("evs", "ey", "key")}
-        out.append(dict(r, key=key, evs=saved.get(key, {})))
+        r = {k: v for k, v in r.items() if k not in ("evs", "ey", "key", "bond")}
+        out.append(dict(r, key=key, evs=saved.get(key, {}), bond=bonds.get(key, 0)))
     return out
 
 

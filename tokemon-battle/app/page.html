@@ -1994,6 +1994,12 @@ async function playFx(fx, apply){
       await Promise.all([motion(FX.heal, p, .9), anim(el, [{filter:'brightness(1)'},{filter:'brightness(1.5) saturate(1.3)'},{filter:'brightness(1)'}], {duration: 560})]);
       break;
     }
+    case 'endure': {  // 자주 쓰는 포켓몬이 HP 1 로 버텼다
+      const p = pos(side);
+      await Promise.all([motion({c:['#ff7aa8','#ffd1e0','#ffffff'], shape:'star', mo:'rise'}, p, 1),
+        anim(el, [{filter:'brightness(1)'},{filter:'brightness(1.8) saturate(1.5)'},{filter:'brightness(1)'}], {duration: 700})]);
+      break;
+    }
     case 'recoil':
       apply();
       await Promise.all([shake(el, 7, 300), blink(el, 2)]);

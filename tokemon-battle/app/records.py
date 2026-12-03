@@ -9,6 +9,7 @@ playdb 테이블 (테이블 생성 API 로 한 번 만든다. README 참고)
 - matches(id, created_at, p1, p2, winner, size, turns, reason)   winner 가 NULL 이면 무승부
 - events(id, created_at, uid, kind, ref)   사용량 집계용 (created_at 은 UTC)
   kind: visit(하루 한 번) / pvp·gym·training(대전 시작, ref = 방 코드)
+- bonds(id, uid, mon, battles, updated_at)   포켓몬별 함께 나간 대전 수 (mon = PokeTokenBar 도감 id)
 
 승패·상대전적·레이팅·순위는 matches 만 보고 계산한다. 따로 세는 숫자가 없어서 어긋날 일이 없다.
 레이팅은 Elo: 모두 1000점에서 시작, K=32, 대전 순서대로 다시 계산한다.
@@ -111,6 +112,21 @@ class PlaydbRecords:
         with self._client() as pdb:
             pdb.insert_row("events", row)
 
+    def bonds(self, uid: str) -> dict[str, int]:
+        with self._client() as pdb:
+            rows = pdb.query("SELECT mon, battles FROM bonds WHERE uid = %s LIMIT 1000", [uid]).records
+        return {r["mon"]: int(r["battles"] or 0) for r in rows}
+
+    def add_bonds(self, uid: str, mons: list[str]) -> None:
+        with self._client() as pdb:
+            for mon in mons:
+                n = pdb.query(
+                    "UPDATE bonds SET battles = battles + 1, updated_at = NOW() WHERE uid = %s AND mon = %s",
+                    [uid, mon],
+                )
+                if not n.affected_rows:
+                    pdb.insert_row("bonds", {"uid": uid, "mon": mon, "battles": 1})
+
 
 class KVRecords:
     """playdb 를 붙이기 전 임시 저장소. 대전 기록 전체를 JSON 하나로 둔다."""
@@ -119,6 +135,7 @@ class KVRecords:
     N_KEY = store.PREFIX + "rec:names"
     B_KEY = store.PREFIX + "rec:badges"
     E_KEY = store.PREFIX + "rec:evs"
+    O_KEY = store.PREFIX + "rec:bonds"
 
     def _get(self, key, default):
         raw = store.backend().get(key)
@@ -162,6 +179,17 @@ class KVRecords:
 
     def add_event(self, row: dict) -> None:
         pass  # 임시 저장소에는 사용량을 남기지 않는다
+
+    def bonds(self, uid: str) -> dict[str, int]:
+        return self._get(self.O_KEY, {}).get(uid, {})
+
+    def add_bonds(self, uid: str, mons: list[str]) -> None:
+        with store.backend().lock(store.PREFIX + "lock:rec"):
+            allo = self._get(self.O_KEY, {})
+            mine = allo.setdefault(uid, {})
+            for mon in mons:
+                mine[mon] = int(mine.get(mon, 0)) + 1
+            store.backend().set(self.O_KEY, json.dumps(allo, ensure_ascii=False).encode(), KV_TTL)
 
 
 def backend():
@@ -454,3 +482,16 @@ def log_visit(uid: str) -> None:
     day = time.strftime("%Y%m%d", time.gmtime(time.time() + 9 * 3600))
     if store.rate_ok("visit", day, uid, 26 * 3600):
         log_event(uid, "visit")
+
+
+def bonds(uid: str) -> dict[str, int]:
+    """내 포켓몬별 함께 나간 대전 수: PokeTokenBar 도감 id -> 횟수"""
+    if not uid:
+        return {}
+    return backend().bonds(uid)
+
+
+def add_bonds(uid: str, mons: list[str]) -> None:
+    mons = sorted({m for m in mons if m})
+    if uid and mons:
+        backend().add_bonds(uid, mons)
