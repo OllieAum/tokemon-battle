@@ -941,10 +941,12 @@ function renderSetup(){
         ${loaded ? `<span>${esc(loadedText())}</span>
           <label for="folder" class="btnlike">다시 불러오기</label>`
         : `<label for="folder" class="btnlike primary">PokeTokenBar 폴더 선택</label>`}
+        <button id="copypath" title="${esc(DATA_PATH)}">폴더 경로 복사</button>
       </div>
+      ${loaded ? `<p class="sub" style="margin:8px 0 0">다시 불러올 때: 폴더 창에서 <b>⌘ + ⇧ + G</b> -> <code>${esc(DATA_PATH)}</code> 붙여넣기 -> Enter -> <b>선택</b></p>` : ''}
       ${loaded ? '' : `<ol class="how">
         <li>버튼을 누르고 폴더 선택 창에서 <b>⌘ + ⇧ + G</b>를 누릅니다.</li>
-        <li><code>${esc(DATA_PATH)}</code> 를 붙여넣고 Enter, 그다음 <b>선택</b>(또는 업로드)을 누릅니다.</li>
+        <li><code>${esc(DATA_PATH)}</code> 를 붙여넣고 (<b>폴더 경로 복사</b> 버튼으로 복사) Enter, 그다음 <b>선택</b>(또는 업로드)을 누릅니다.</li>
         <li>한 번만 고르면 다음부터는 이 브라우저가 기억해요.</li>
         <li>파일은 이 브라우저 안에서만 읽어요. 대전에 내보낸 포켓몬 정보와 그림만 방으로 보내집니다.</li>
       </ol>`}
@@ -973,6 +975,17 @@ function renderSetup(){
     setBusy('포켓몬을 불러오는 중입니다…');
     try{ await loadFolder(e.target.files); setBusy(''); renderSetup(); refreshRooms(); }
     catch(err){ setBusy(''); setErr(err.message); }
+  };
+  const cp = document.getElementById('copypath');
+  if(cp) cp.onclick = async () => {
+    let ok = false;
+    try{ await navigator.clipboard.writeText(DATA_PATH); ok = true; }catch(e){
+      // 클립보드 권한이 없는 브라우저: 임시 입력칸으로 복사
+      const t = document.createElement('textarea'); t.value = DATA_PATH; t.style.position = 'fixed'; t.style.opacity = '0';
+      document.body.appendChild(t); t.select(); try{ ok = document.execCommand('copy'); }catch(e2){} t.remove();
+    }
+    cp.textContent = ok ? '복사했어요' : '복사하지 못했어요';
+    setTimeout(() => { if(cp.isConnected) cp.textContent = '폴더 경로 복사'; }, 1500);
   };
   const nm = document.getElementById('nm'); if(nm) nm.oninput = e => trainer = e.target.value;
   const ci = document.getElementById('codein');
