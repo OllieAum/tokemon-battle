@@ -6,7 +6,7 @@ PokeTokenBar에서 모은 포켓몬으로 사내 동료와 턴제 대전을 하�
 
 ## 사용법
 
-1. 페이지에서 `PokeTokenBar 폴더 선택` -> 폴더 창에서 ⌘⇧G -> `~/Library/Application Support/PokeTokenBar` 선택.
+1. 페이지에서 `PokeTokenBar 폴더 선택` -> 폴더 창에서 ⌘⇧G -> `~/Library/Application Support/PokeTokenBar` 선택 (`폴더 경로 복사` 버튼으로 경로를 복사할 수 있고, 불러온 뒤에도 다시 불러오기 옆에 남아 있다).
    파일은 브라우저 안에서만 읽고, 대전에 내보낸 포켓몬 정보와 그림만 서버로 보낸다.
 2. 출전할 포켓몬을 고르고 `방 만들기` -> 4자리 코드를 상대에게 알려 준다.
 3. 상대는 코드를 입력하거나 `기다리는 방` 목록에서 들어온다.
