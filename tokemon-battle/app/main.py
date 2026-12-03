@@ -52,7 +52,13 @@ logger.info("tokemon-battle: 전적 저장소 = {}", records.storage_name())
 EMOTES = ["👍", "👎", "😂", "😭", "😮", "😡", "🤔", "😎", "🔥", "👏"]
 EMOTE_FRESH = 10  # 이보다 오래된 감정표현은 새로 들어온 화면에 보내지 않는다 (초)
 _GAME_DATA = json.dumps(
-    {"chart": engine.CHART, "types": engine.TYPES, "natures": engine.NATURES, "emotes": EMOTES},
+    {
+        "chart": engine.CHART,
+        "types": engine.TYPES,
+        "natures": engine.NATURES,
+        "emotes": EMOTES,
+        "pokemonTypes": json.loads((Path(__file__).parent / "pokemon-types.json").read_text(encoding="utf-8")),
+    },
     ensure_ascii=False,
     separators=(",", ":"),
 )

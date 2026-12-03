@@ -26,6 +26,11 @@ h1{font-size:34px;line-height:1.1;margin:0 0 6px;font-weight:800;letter-spacing:
 h2{font-size:17px;margin:0 0 8px;font-weight:700}
 p{margin:0 0 10px}
 .sub{color:var(--soft);max-width:60ch}
+.selection-warning{margin:0;color:var(--hp-low)}
+.move-dot{color:var(--move-type,inherit)}
+.ev-results{color:var(--ink)}
+.favorite-icon{width:1em;height:1em;vertical-align:-.1em;fill:none;stroke:currentColor;stroke-width:1.8}
+.on>.favorite-icon{fill:currentColor}
 button,input{font:inherit;color:inherit}
 button{border:2px solid var(--line);background:var(--panel);border-radius:10px;padding:10px 14px;cursor:pointer;font-weight:700}
 button:hover:not(:disabled){transform:translateY(-1px)}
@@ -44,8 +49,8 @@ input{border:2px solid var(--line);background:var(--panel);border-radius:10px;pa
 .card .nm{font-weight:700}
 .card .lv{color:var(--soft);font-size:13px}
 .chips{display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}
-.chip{font-size:11px;font-weight:700;border-radius:99px;padding:1px 8px;color:#fff;background:var(--c,#777)}
-.rar{font-size:11px;font-weight:800;border-radius:6px;padding:0 6px;border:1.5px solid var(--rc,var(--soft));color:var(--rc,var(--soft))}
+.chip{font-size:12px;font-weight:700;border-radius:99px;padding:1px 8px;color:#fff;background:var(--c,#777)}
+.rar{font-size:12px;font-weight:800;border-radius:6px;padding:0 6px;border:1.5px solid var(--rc,var(--soft));color:var(--rc,var(--soft))}
 .rar.r-uncommon{--rc:#2f8f4e} .rar.r-rare{--rc:#2f6fc0} .rar.r-epic{--rc:#8a4fc8}
 .rar.r-legendary{--rc:#b07a00;background:#ffe9a8;color:#5a3d00} .rar.r-mythical{--rc:#c0408a;background:#ffd6ec;color:#6a1040}
 .rar.r-shiny{--rc:#b07a00}
@@ -131,7 +136,7 @@ input{border:2px solid var(--line);background:var(--panel);border-radius:10px;pa
 .strip .mons{display:flex;gap:4px;flex-wrap:wrap}
 .strip img{height:40px;image-rendering:pixelated}
 .strip .slot{position:relative;width:44px;height:44px;display:grid;place-items:center;border-radius:8px;background:var(--paper)}
-.strip .slot b{position:absolute;top:-4px;left:-4px;font-size:11px;background:var(--ink);color:var(--paper);border-radius:50%;width:16px;height:16px;display:grid;place-items:center}
+.strip .slot b{position:absolute;top:-4px;left:-4px;font-size:12px;background:var(--ink);color:var(--paper);border-radius:50%;width:16px;height:16px;display:grid;place-items:center}
 .gyms{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}
 .gym{border:2px solid var(--hair);border-radius:14px;background:var(--panel);padding:12px;display:flex;flex-direction:column;gap:6px}
 .gym.locked{opacity:.55}
@@ -187,8 +192,8 @@ input{border:2px solid var(--line);background:var(--panel);border-radius:10px;pa
 .mv2 .t{display:flex;justify-content:space-between;gap:8px;font-weight:700}
 .mv2 small{display:block;color:var(--soft);font-size:12px}
 .mv2 .mfx{font-size:13px;margin-top:2px}
-.bboost{font-size:11px;font-weight:800;border:1.5px solid #c99400;color:#c99400;border-radius:6px;padding:0 5px;margin-left:4px}
-.stab{font-size:11px;font-weight:800;border:1.5px solid var(--accent);color:var(--accent);border-radius:6px;padding:0 5px;margin-left:4px}
+.bboost{font-size:12px;font-weight:800;border:1.5px solid #c99400;color:#c99400;border-radius:6px;padding:0 5px;margin-left:4px}
+.stab{font-size:12px;font-weight:800;border:1.5px solid var(--accent);color:var(--accent);border-radius:6px;padding:0 5px;margin-left:4px}
 .ivt{width:100%;border-collapse:collapse;font-size:13px}
 .ivt td,.ivt th{padding:3px 4px;border-bottom:1.5px solid var(--hair);font-variant-numeric:tabular-nums}
 .ivt th{text-align:left;color:var(--soft);font-weight:700}
@@ -250,7 +255,7 @@ input{border:2px solid var(--line);background:var(--panel);border-radius:10px;pa
 .hpbar i{display:block;height:100%;background:var(--hp);transition:width .6s ease, background-color .3s}
 .hpbar i.mid{background:var(--hp-mid)} .hpbar i.low{background:var(--hp-low)}
 .meta{display:flex;justify-content:space-between;align-items:center;font-size:13px;gap:6px;flex-wrap:wrap}
-.tag{font-size:11px;font-weight:800;border:1.5px solid var(--line);border-radius:6px;padding:0 6px}
+.tag{font-size:12px;font-weight:800;border:1.5px solid var(--line);border-radius:6px;padding:0 6px}
 .dots{display:flex;gap:5px}
 .dots b{width:11px;height:11px;border-radius:50%;border:2px solid var(--line);background:var(--hp)}
 .dots b.x{background:transparent;opacity:.45}
@@ -277,11 +282,51 @@ input{border:2px solid var(--line);background:var(--panel);border-radius:10px;pa
 #h2h-end{font-weight:800;font-size:16px;color:var(--ink)}
 @media (max-width:700px){.two,.cols{grid-template-columns:1fr}.field{height:300px}.spr img{height:88px}.spot.you .spr img{height:104px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}button:hover:not(:disabled){transform:none}.spin{animation-duration:2.4s}}
+/* Global type reference stays outside the changing game screen. */
+.reference-bar{position:sticky;top:0;z-index:40;display:flex;justify-content:flex-end;padding:8px max(12px,calc((100vw - 880px)/2));background:var(--paper);border-bottom:1px solid var(--hair)}
+.reference-bar button{padding:7px 14px}
+.type-dialog{width:min(1050px,96vw);max-height:90dvh;padding:20px;border:2px solid var(--line);border-radius:16px;background:var(--panel);color:var(--ink);overflow:auto}
+.type-dialog::backdrop{background:rgb(0 0 0 / .55)}
+.type-dialog-head{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:12px}
+.type-dialog-head h2,.type-dialog-head form{margin:0}
+.type-lookup{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0}
+.type-lookup label{display:flex;flex-direction:column;gap:4px;font-size:14px}
+.type-lookup select{font:inherit;color:var(--ink);background:var(--panel);border:2px solid var(--line);border-radius:8px;padding:8px}
+.type-result{display:block;padding:12px;border:2px solid var(--hair);border-radius:10px;font-weight:700;margin-bottom:16px}
+.type-table-scroll{overflow:auto;max-height:50dvh;border:1px solid var(--hair);border-radius:8px}
+.type-table{border-collapse:separate;border-spacing:0;font-size:12px;min-width:1050px;width:100%;text-align:center}
+.type-table caption{text-align:left;padding:10px;font-weight:700}
+.type-table th,.type-table td{padding:8px 6px;border-right:1px solid var(--hair);border-bottom:1px solid var(--hair);white-space:nowrap}
+.type-table th{background:var(--panel)}
+.type-table thead th{position:sticky;top:0;z-index:2}
+.type-table tbody th{position:sticky;left:0;z-index:1;text-align:left}
+.type-table thead th:first-child{left:0;z-index:3}
+.type-super{background:color-mix(in srgb,var(--hp) 22%,var(--panel));font-weight:800}
+.type-resist{background:color-mix(in srgb,var(--hp-low) 16%,var(--panel))}
+.type-immune{background:var(--ink);color:var(--paper);font-weight:800}
+.type-neutral{color:var(--soft)}
+.type-chart-note{margin:12px 0 0;font-size:13px;color:var(--soft)}
+@media(max-width:600px){.type-dialog{padding:12px}.type-dialog-head h2{font-size:18px}.type-lookup{gap:8px}.type-lookup label{flex:1;min-width:90px}}
 </style>
 </head>
 <body>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs>
+  <symbol id="favorite-star" viewBox="0 0 24 24"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3L3 9.6l6.2-.9Z"/></symbol>
+</defs></svg>
 <div id="ticker" class="ticker" aria-label="최근 대전 결과" hidden></div>
+<div class="reference-bar" aria-label="배틀 도움말">
+  <button type="button" id="open-type-chart" aria-haspopup="dialog" aria-controls="type-chart-dialog">상성표</button>
+</div>
 <main id="app"></main>
+<dialog id="type-chart-dialog" class="type-dialog" aria-labelledby="type-chart-title" aria-describedby="type-chart-help">
+  <div class="type-dialog-head">
+    <h2 id="type-chart-title">포켓몬 타입 상성표</h2>
+    <form method="dialog"><button autofocus>닫기</button></form>
+  </div>
+  <p id="type-chart-help" class="sub">공격 기술의 타입과 상대 포켓몬의 방어 타입을 골라 피해 배율을 확인하세요.</p>
+  <div id="type-chart-content"></div>
+  <p class="type-chart-note">타입 상성만 계산합니다. 기술 위력·특성·자속·뱃지 등은 포함하지 않습니다. 대전 중에는 상성표를 열어도 턴 제한 시간이 계속 흐릅니다.</p>
+</dialog>
 <script>
 const app = document.getElementById('app');
 const TYPE = {normal:['노말','#8a8a78'],fire:['불꽃','#d8612c'],water:['물','#3f7fd0'],electric:['전기','#c79a10'],grass:['풀','#4f9a3c'],
@@ -404,7 +449,7 @@ async function parseFiles(){
       uid: e.id, id: fid,
       name: names[lang] || names.en || det.name || String(fid),
       level: prof.level || 1, nature: e.nature || 'hardy', ivs, baseStats: base,
-      types: det.types || ['normal'], ability: prof.abilityName || '',
+      types: pokemonTypes(fid, det.types), ability: prof.abilityName || '',
       abilityName: await localName('ability', prof.abilityName || '', lang),
       gender: prof.gender, shiny, rarity: e.rarity, moves,
       front: pickSprite(prefixes, (shiny ? ['sha.gif', 'shs.png'] : []).concat(['a.gif', 's.png'])),
@@ -416,7 +461,13 @@ async function parseFiles(){
 }
 const BRING_MAX = 6, BRING_MIN = 3, BATTLE_N = 3;
 const bringN = () => Math.min(BRING_MAX, me.mons.length);  // 데려가야 하는 마릿수
+function pokemonTypes(id, types){
+  // Keep form-specific types from PokeTokenBar; fill missing data from the bundled PokéAPI snapshot.
+  const known = Array.isArray(types) ? types.filter(t => Object.hasOwn(TYPE, t)) : [];
+  return known.length ? [...new Set(known)] : ((GAME && GAME.pokemonTypes[String(id)]) || ['normal']);
+}
 function setMons(mons){
+  for(const m of mons) m.types = pokemonTypes(m.id, m.types);
   me.mons = mons;
   picks = mons.slice(0, Math.min(BRING_MAX, mons.length)).map((_, i) => i);
   focusIdx = mons.length ? 0 : null;
@@ -535,7 +586,7 @@ let tab = 'battle';  // 준비 화면 탭: battle | practice | mons | record
 try{ tab = localStorage.getItem('tbb-tab') || 'battle'; }catch(e){}
 function setTab(t){ tab = t; try{ localStorage.setItem('tbb-tab', t); }catch(e){} renderSetup(); window.scrollTo(0, 0); }
 let prefs = {nick: {}, fav: {}};  // 포켓몬 고유 id -> 별칭 / 즐겨찾기
-const view = {sort: 'default', abil: new Set(), favOnly: false, q: ''};
+const view = {sort: 'default', types: new Set(), abil: new Set(), favOnly: false, q: ''};
 try{ const v = JSON.parse(localStorage.getItem('tbb-view') || 'null'); if(v){ view.sort = v.sort || 'default'; view.favOnly = !!v.favOnly; } }catch(e){}
 function saveView(){ try{ localStorage.setItem('tbb-view', JSON.stringify({sort: view.sort, favOnly: view.favOnly})); }catch(e){} }
 async function loadPrefs(){ const p = await kvGet('prefs'); if(p) prefs = {nick: p.nick || {}, fav: p.fav || {}}; }
@@ -552,6 +603,7 @@ function visibleIdx(){
   let idx = me.mons.map((_, i) => i).filter(i => {
     const m = me.mons[i];
     if(view.favOnly && !isFav(m)) return false;
+    if(view.types.size && !m.types.some(t => view.types.has(t))) return false;
     if(view.abil.size && !view.abil.has(m.ability || m.abilityName || '')) return false;
     if(q && !(shownName(m) + ' ' + m.name).toLowerCase().includes(q)) return false;
     return true;
@@ -574,7 +626,7 @@ function cardsHTML(){
     const m = me.mons[i], ord = picks.indexOf(i), u = spriteURL(m.front), nick = nickOf(m);
     const statLabel = view.sort === 'total' || view.sort === 'default' ? `종족 ${bst(m)}` : SORTS[view.sort] && (m.baseStats || {})[view.sort] != null ? `${SORTS[view.sort]} ${(m.baseStats || {})[view.sort]}` : `종족 ${bst(m)}`;
     return `<button class="card ${ord >= 0 ? 'on' : ''} ${i === focusIdx ? 'focus' : ''}" data-i="${i}" aria-pressed="${ord >= 0}">
-      <span class="star ${isFav(m) ? 'on' : ''}" data-fav="${i}" role="button" tabindex="0" aria-label="즐겨찾기" title="즐겨찾기">${isFav(m) ? '★' : '☆'}</span>
+      <span class="star ${isFav(m) ? 'on' : ''}" data-fav="${i}" role="button" tabindex="0" aria-label="즐겨찾기" title="즐겨찾기"><svg class="favorite-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#favorite-star"/></svg></span>
       ${ord >= 0 ? `<span class="ord">${ord + 1}</span>` : ''}
       ${u ? `<img src="${esc(u)}" alt="">` : ''}
       <div class="nm">${esc(shownName(m))}</div>${nick ? `<div class="sp">${esc(m.name)}</div>` : ''}
@@ -584,15 +636,22 @@ function cardsHTML(){
 }
 function toolsHTML(){
   const ab = abilityChips();
+  const typeCounts = {};
+  for(const m of me.mons) for(const t of new Set(m.types)) typeCounts[t] = (typeCounts[t] || 0) + 1;
   return `<div class="tools">
       <label class="sub" style="margin:0" for="sortsel">정렬</label>
       <select id="sortsel">${Object.entries(SORTS).map(([k, v]) => `<option value="${k}" ${k === view.sort ? 'selected' : ''}>${v}</option>`).join('')}</select>
       <input id="q" type="search" placeholder="이름·별칭 검색" value="${esc(view.q)}" aria-label="이름이나 별칭으로 찾기">
     </div>
+    <p class="sub" style="margin:8px 0">타입 · 여러 개를 고르면 하나라도 가진 포켓몬을 표시합니다. ${visibleIdx().length}/${me.mons.length}마리</p>
+    <div class="fchips" role="group" aria-label="타입으로 거르기">
+      <button class="fchip ${view.types.size ? '' : 'on'}" data-alltypes="1" aria-pressed="${view.types.size === 0}">전체 타입</button>
+      ${Object.entries(TYPE).map(([k, v]) => `<button class="fchip ${view.types.has(k) ? 'on' : ''}" data-type="${k}" aria-pressed="${view.types.has(k)}">${esc(v[0])}<small>${typeCounts[k] || 0}</small></button>`).join('')}
+    </div>
     <div class="fchips" role="group" aria-label="특성으로 거르기">
-      <button class="fchip ${view.favOnly ? 'on' : ''}" data-favonly="1" aria-pressed="${view.favOnly}">★ 즐겨찾기만</button>
+      <button class="fchip ${view.favOnly ? 'on' : ''}" data-favonly="1" aria-pressed="${view.favOnly}"><svg class="favorite-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#favorite-star"/></svg> 즐겨찾기만</button>
       ${ab.map(([k, e]) => `<button class="fchip ${view.abil.has(k) ? 'on' : ''}" data-abil="${esc(k)}" aria-pressed="${view.abil.has(k)}">${esc(e.name)}<small>${e.n}</small></button>`).join('')}
-      ${view.abil.size || view.favOnly || view.q ? `<button class="fchip" data-clear="1">필터 지우기</button>` : ''}
+      ${view.types.size || view.abil.size || view.favOnly || view.q ? `<button class="fchip" data-clear="1">필터 지우기</button>` : ''}
     </div>`;
 }
 function toggleFav(i){
@@ -613,7 +672,9 @@ function bindTools(){
   const q = document.getElementById('q');
   if(q) q.oninput = e => { view.q = e.target.value; refreshGrid(); };
   app.querySelectorAll('.fchip').forEach(b => b.onclick = () => {
-    if(b.dataset.clear){ view.abil.clear(); view.favOnly = false; view.q = ''; const q = document.getElementById('q'); if(q) q.value = ''; }
+    if(b.dataset.clear){ view.types.clear(); view.abil.clear(); view.favOnly = false; view.q = ''; const q = document.getElementById('q'); if(q) q.value = ''; }
+    else if(b.dataset.alltypes){ view.types.clear(); }
+    else if(b.dataset.type){ const k = b.dataset.type; if(view.types.has(k)) view.types.delete(k); else view.types.add(k); }
     else if(b.dataset.favonly){ view.favOnly = !view.favOnly; }
     else { const k = b.dataset.abil; if(view.abil.has(k)) view.abil.delete(k); else view.abil.add(k); }
     saveView(); refreshGrid();
@@ -695,7 +756,7 @@ function detailHTML(){
     const info = d ? [CLS[d.cls] || d.cls, d.power ? `위력 ${d.power}` : '위력 -', d.acc ? `명중 ${d.acc}` : '반드시 명중', `PP ${d.pp}`].join(' · ') : '';
     const fx = moveEffects(d);
     return `<div class="mv2" style="--c:${(TYPE[t] || [])[1] || '#777'}">
-      <div class="t"><span>${esc(mv.name)}${stab ? '<span class="stab" title="자기 타입 기술이라 위력 1.5배">자속</span>' : ''}${d && d.cls !== 'status' && myBoost().includes(t) ? `<span class="bboost" title="뱃지로 위력 ${boostRate()}배">뱃지 ×${boostRate()}</span>` : ''}</span>${chip(t)}</div>
+      <div class="t"><span>${esc(mv.name)}${stab ? '<span class="stab" title="자기 타입 기술이라 위력 1.5배">자속</span>' : ''}${d && d.cls !== 'status' && myBoost().includes(t) ? `<span class="bboost" title="뱃지로 위력 ${boostRate()}배">뱃지 ${boostRate()}배</span>` : ''}</span>${chip(t)}</div>
       ${info ? `<small>${info}</small>` : ''}${fx.length ? `<div class="mfx">${esc(fx.join(' · '))}</div>` : ''}</div>`;
   }).join('') || '<p class="sub" style="margin:0">기술이 없어요. 대전에 나갈 수 없어요.</p>';
   const {stats, up, down} = calcStats(m);
@@ -711,7 +772,7 @@ function detailHTML(){
   const u = spriteURL(m.front);
   return `<div class="detail" aria-live="polite">
     <div class="dh">${u ? `<img src="${esc(u)}" alt="">` : ''}
-      <div><div class="nm"><button class="favbtn ${isFav(m) ? 'on' : ''}" id="favbtn" aria-label="즐겨찾기" title="즐겨찾기">${isFav(m) ? '★' : '☆'}</button>${esc(shownName(m))}${nickOf(m) ? ` <span class="sub" style="margin:0">(${esc(m.name)})</span>` : ''} <span class="sub" style="margin:0">Lv.${m.level} · 종족값 합계 ${bst(m)}</span></div>
+      <div><div class="nm"><button class="favbtn ${isFav(m) ? 'on' : ''}" id="favbtn" aria-label="즐겨찾기" title="즐겨찾기"><svg class="favorite-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#favorite-star"/></svg></button>${esc(shownName(m))}${nickOf(m) ? ` <span class="sub" style="margin:0">(${esc(m.name)})</span>` : ''} <span class="sub" style="margin:0">Lv.${m.level} · 종족값 합계 ${bst(m)}</span></div>
         <div class="chips">${rarityTag(m)}${types.map(chip).join('')}</div>
         <div class="sub" style="margin:4px 0 0">특성 ${esc(m.abilityName || '-')} · 성격 ${esc(nat)} (${natFx})</div>
         <div class="nickrow"><label class="sub" style="margin:0" for="nick">별칭</label><input id="nick" maxlength="12" placeholder="${esc(m.name)}" value="${esc(nickOf(m))}">
@@ -792,7 +853,7 @@ function stripHTML(){
   return `<div class="strip"><b>데려갈 ${picks.length}/${bringN()}마리</b>
     <div class="mons">${picks.map((i, k) => { const m = me.mons[i]; const u = spriteURL(m.front);
       return `<span class="slot" title="${esc(shownName(m))}"><b>${k + 1}</b>${u ? `<img src="${esc(u)}" alt="${esc(shownName(m))}">` : esc(shownName(m).slice(0, 2))}</span>`; }).join('')}</div>
-    ${ok ? '' : `<span class="sub" style="margin:0;color:var(--hp-low)">${bringN()}마리를 골라야 해요</span>`}
+    ${ok ? '' : `<span class="sub selection-warning">${bringN()}마리를 골라야 해요</span>`}
     <button data-tab="mons">바꾸기</button></div>`;
 }
 function renderSetup(){
@@ -1283,7 +1344,7 @@ function renderSelect(){
       ${ord >= 0 ? `<span class="ord">${ord + 1}</span>` : ''}${u ? `<img src="${esc(u)}" data-alt="${esc(ua)}" alt="">` : ''}
       <div class="nm">${esc(m.name)}</div><div class="sub" style="margin:0;font-size:12px">Lv.${m.level}${m.abilityName ? ' · ' + esc(m.abilityName) : ''}</div>
       <div class="chips">${m.types.map(chip).join('')}</div>
-      ${m.moves ? `<div class="mvs">${m.moves.map(mv => `<span style="color:${(TYPE[mv.type] || [])[1] || 'inherit'}">●</span> ${esc(mv.name)}`).join('<br>')}</div>` : ''}
+      ${m.moves ? `<div class="mvs">${m.moves.map(mv => `<span class="move-dot" style="--move-type:${(TYPE[mv.type] || [])[1] || 'inherit'}">●</span> ${esc(mv.name)}`).join('<br>')}</div>` : ''}
       ${mu ? `<div class="mu"><span class="g" title="내 기술로 효과가 굉장한 상대 수">공격 유리 ${mu.atk}</span> · <span class="b" title="상대 타입으로 나를 효과가 굉장하게 칠 수 있는 상대 수">약점 노출 ${mu.def}</span></div>` : ''}
     </${opts.click ? 'button' : 'div'}>`;
   };
@@ -1419,7 +1480,7 @@ function renderControls(waiting){
       return `<li><b>${esc(x.name)}</b> ${g || '더 올릴 수 없어요 (최대치)'} <span class="sub" style="margin:0">· 노력값 합계 ${evTotal(x.evs || {})}/510</span></li>`;
     };
     el.innerHTML = `<p class="result">${win ? '이겼다!' : s.winner === 'draw' ? '무승부' : '졌다…'}</p>
-      ${win ? (res.length ? `<p class="prompt">노력값을 얻었어요</p><ul class="how" style="color:var(--ink)">${res.map(line).join('')}</ul>` : `<p class="sub">노력값을 받을 포켓몬이 없어요.</p>`)
+      ${win ? (res.length ? `<p class="prompt">노력값을 얻었어요</p><ul class="how ev-results">${res.map(line).join('')}</ul>` : `<p class="sub">노력값을 받을 포켓몬이 없어요.</p>`)
         : `<p class="sub">야생 포켓몬에게 졌어요. 노력값은 이겨야 얻어요.</p>`}
       <button id="again" class="primary">연습 모드로 돌아가기</button>`;
     document.getElementById('again').onclick = quit;
@@ -1450,7 +1511,7 @@ function renderControls(waiting){
   const moves = noPP
     ? `<button class="mv" data-m="-1" ${canMove ? '' : 'disabled'}>발버둥<small>쓸 수 있는 기술이 없어요</small></button>`
     : mine.moves.map((m, i) => `<button class="mv" data-m="${i}" style="--c:${(TYPE[m.type]||[])[1]||'#777'}" ${canMove && m.pp > 0 ? '' : 'disabled'}>
-        ${esc(m.name)}${m.boost ? `<span class="bboost" title="뱃지로 위력 ${boostRate()}배">뱃지 ×${boostRate()}</span>` : ''}<small>${esc((TYPE[m.type]||[m.type])[0])} ${CLS[m.cls]||''} ${m.power ? '위력 ' + m.power : ''} PP ${m.pp}/${m.maxpp}</small></button>`).join('');
+        ${esc(m.name)}${m.boost ? `<span class="bboost" title="뱃지로 위력 ${boostRate()}배">뱃지 ${boostRate()}배</span>` : ''}<small>${esc((TYPE[m.type]||[m.type])[0])} ${CLS[m.cls]||''} ${m.power ? '위력 ' + m.power : ''} PP ${m.pp}/${m.maxpp}</small></button>`).join('');
   const bench = you.team.map((m, i) => {
     if(i === you.active) return '';
     const p = Math.ceil(m.hp * 100 / m.maxhp);
@@ -1760,6 +1821,50 @@ async function pump(){
   playing = false;
   if(st && built){ applySnap(st.snap, true); renderControls(); }
 }
+
+/* ---------- 모든 화면에서 여는 타입 상성표 ---------- */
+function typeMultiplierClass(value){
+  return value === 0 ? 'type-immune' : value > 1 ? 'type-super' : value < 1 ? 'type-resist' : 'type-neutral';
+}
+function typeChartHTML(){
+  const types = GAME.types;
+  const options = selected => types.map(t => `<option value="${t}" ${t === selected ? 'selected' : ''}>${esc(TYPE[t][0])}</option>`).join('');
+  return `<div class="type-lookup">
+      <label for="chart-attack">공격 기술 타입<select id="chart-attack">${options('fire')}</select></label>
+      <label for="chart-defense">방어 타입 1<select id="chart-defense">${options('grass')}</select></label>
+      <label for="chart-defense2">방어 타입 2<select id="chart-defense2"><option value="">없음</option>${options('')}</select></label>
+    </div>
+    <output id="type-chart-result" class="type-result" aria-live="polite"></output>
+    <p class="sub">행은 공격, 열은 방어입니다. 2배: 효과 굉장 · 1배: 보통 · 0.5배: 반감 · 0배: 무효</p>
+    <div class="type-table-scroll" tabindex="0" role="region" aria-label="전체 타입 상성표, 가로로 스크롤할 수 있습니다">
+      <table class="type-table"><caption>18개 타입 전체 상성 · 단일 방어 타입 기준</caption>
+        <thead><tr><th scope="col">공격 / 방어</th>${types.map(t => `<th scope="col">${esc(TYPE[t][0])}</th>`).join('')}</tr></thead>
+        <tbody>${types.map(atk => `<tr><th scope="row">${esc(TYPE[atk][0])}</th>${types.map(def => {
+          const value = effOn(atk, [def]);
+          return `<td class="${typeMultiplierClass(value)}">${value}배</td>`;
+        }).join('')}</tr>`).join('')}</tbody>
+      </table>
+    </div>`;
+}
+function updateTypeMatchup(){
+  const attack = document.getElementById('chart-attack').value;
+  const defense = [...new Set([document.getElementById('chart-defense').value, document.getElementById('chart-defense2').value].filter(Boolean))];
+  const value = effOn(attack, defense);
+  const result = document.getElementById('type-chart-result');
+  result.className = 'type-result ' + typeMultiplierClass(value);
+  result.textContent = `${TYPE[attack][0]} 공격 → ${defense.map(t => TYPE[t][0]).join(' / ')} 방어: ${value}배`;
+}
+function openTypeChart(){
+  const dialog = document.getElementById('type-chart-dialog');
+  if(!document.getElementById('chart-attack')){
+    document.getElementById('type-chart-content').innerHTML = typeChartHTML();
+    for(const id of ['chart-attack', 'chart-defense', 'chart-defense2']) document.getElementById(id).onchange = updateTypeMatchup;
+    updateTypeMatchup();
+  }
+  if(!dialog.open) dialog.showModal();
+}
+document.getElementById('open-type-chart').onclick = openTypeChart;
+document.getElementById('type-chart-dialog').addEventListener('close', () => document.getElementById('open-type-chart').focus());
 
 /* ---------- 시작 ---------- */
 (async function init(){
