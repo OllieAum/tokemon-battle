@@ -20,6 +20,7 @@ Routes:
     POST /api/emote      선수 감정표현 {code, pid, e: 0~9} (2초에 한 번, 상태 조회 em 이후로 전달)
     POST /api/choose     팀 공개 후 싸울 3마리 고르기 {code, pid, picks, moves?} (moves: picks 마다 기술 slug 1~4개 또는 null=원래 기술)
     POST /api/action     기술/교체 고르기 {code, pid, kind, index}
+    GET  /api/pool       기술 후보 ?id=&level=&cur= (내 포켓몬 상세에서 기술 미리 고르기)
     GET  /api/gyms       연습 모드 체육관 목록과 내 뱃지
     POST /api/practice   연습 대전 시작 {gym, name, team} -> {code, pid}
     POST /api/training   트레이닝 시작 {name, team} -> {code, pid} (무작위 타입 야생 포켓몬)
@@ -248,6 +249,17 @@ def moves(s: str = "") -> dict:
             d = engine.MOVES.get(slug)
             out[slug] = dict(d) if d else None  # None = 데이터 없음 (대전에서는 위력 60 노말로 처리)
     return {"moves": out}
+
+
+@app.get("/api/pool")
+def move_pool(id: int = 0, level: int = 50, cur: str = "") -> dict:  # noqa: A002
+    """기술 후보 ?id=포켓몬번호&level=&cur=지금기술slug,... -> 지금 기술 + 이 레벨까지 레벨업으로 배우는 기술.
+    내 포켓몬 상세에서 다음 대전에 가져갈 기술을 미리 고를 때 쓴다 (대전에서는 팀 공개 때 서버가 다시 확인)."""
+    current = [
+        {"slug": s, "name": engine.MOVE_NAMES.get(s, s)} for s in cur.split(",")[:4] if engine.SLUG_RE.match(s.strip())
+    ]
+    pool = engine.move_pool(engine.clamp_int(id, 0, 99999, 0), engine.clamp_int(level, 1, 100, 50), current)
+    return {"pool": [dict(engine.move_data(m["slug"]), **m) for m in pool]}
 
 
 @app.get("/api/rooms")
