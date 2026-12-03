@@ -62,7 +62,20 @@ _GAME_DATA = json.dumps(
     ensure_ascii=False,
     separators=(",", ":"),
 )
-PAGE = (Path(__file__).parent / "page.html").read_text(encoding="utf-8").replace("/*__GAME_DATA__*/null", _GAME_DATA)
+PAGE_PATH = Path(__file__).parent / "page.html"
+_page_cache: tuple[float, str] = (-1.0, "")
+
+
+def _page() -> str:
+    """화면 파일이 바뀌면 다시 읽는다. 배포 때 page.html 만 바뀌면 플랫폼이 프로세스를 다시 띄우지 않아서
+    (hot-reload: "watched paths unchanged; skipping reload") 시작할 때 한 번만 읽으면 옛 화면이 계속 나간다."""
+    global _page_cache
+    mtime = PAGE_PATH.stat().st_mtime
+    if mtime != _page_cache[0]:
+        _page_cache = (mtime, PAGE_PATH.read_text(encoding="utf-8").replace("/*__GAME_DATA__*/null", _GAME_DATA))
+    return _page_cache[1]
+
+
 CODE_RE = re.compile(r"^[A-Z0-9]{4}$")
 PID_RE = re.compile(r"^[0-9a-f]{16}$")
 CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 헷갈리는 0/O, 1/I 제외
@@ -175,7 +188,7 @@ def _login_name(request: Request) -> str:
 
 @app.get("/", response_class=HTMLResponse)
 def index() -> HTMLResponse:
-    return HTMLResponse(PAGE, headers={"Cache-Control": "no-store"})
+    return HTMLResponse(_page(), headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/me")
