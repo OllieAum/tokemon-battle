@@ -11,7 +11,7 @@ Routes:
     GET  /api/ticker     전광판: 최근 일반 대전 결과
     GET  /api/moves      기술 정보 ?s=slug1,slug2
     GET  /api/rooms      상대를 기다리는 방 + 관전할 수 있는 대전 목록
-    POST /api/create     새 방 만들기 {size} -> {code}
+    POST /api/create     새 방 만들기 {mode?: ""(기본 6마리 중 3마리) | "today"(오늘 잡은 포켓몬만)} -> {code}
     GET  /api/room       방 정보 ?code=
     POST /api/join       방에 들어가기 {code, name, team} -> {pid}
     GET  /api/state      대전 상태 ?code=&pid=&v=&l=&c=  (c 이후 관전 채팅 포함)
@@ -241,7 +241,7 @@ def rooms() -> dict:
     metas = store.list_rooms()
     now = time.time()
     out = [
-        {"code": m["code"], "size": m["size"], "host": (m.get("names") or [""])[0]}
+        {"code": m["code"], "size": m["size"], "mode": m.get("mode", ""), "host": (m.get("names") or [""])[0]}
         for m in metas
         if not m.get("practice")
         and m.get("phase") == "waiting"
@@ -264,10 +264,11 @@ def rooms() -> dict:
 async def create(request: Request) -> dict:
     body = await _body(request)
     size = engine.clamp_int(body.get("size"), 1, engine.TEAM_MAX, 3)
-    return await run_in_threadpool(_create_room, size)
+    mode = body.get("mode") if body.get("mode") in engine.MODES else ""
+    return await run_in_threadpool(_create_room, size, mode)
 
 
-def _create_room(size: int) -> dict:
+def _create_room(size: int, mode: str = "") -> dict:
     for _ in range(20):
         code = "".join(secrets.choice(CODE_CHARS) for _ in range(4))
         if store.reserve(code):
@@ -275,7 +276,9 @@ def _create_room(size: int) -> dict:
     else:
         raise Fail("방 코드를 만들지 못했어요. 다시 시도해 주세요.", 503)
     with store.lock(code):
-        store.save(engine.Room(code, size))
+        room = engine.Room(code, size)
+        room.mode = mode
+        store.save(room)
     return {"code": code}
 
 
@@ -284,7 +287,13 @@ def room_info(code: str = "") -> dict:
     room = store.load(_code(code))
     if room is None:
         raise Fail("방을 찾지 못했어요. 코드를 확인해 주세요.", 404)
-    return {"code": room.code, "phase": room.phase, "size": room.size, "names": [p["name"] for p in room.players]}
+    return {
+        "code": room.code,
+        "phase": room.phase,
+        "size": room.size,
+        "mode": getattr(room, "mode", ""),
+        "names": [p["name"] for p in room.players],
+    }
 
 
 @app.post("/api/join")

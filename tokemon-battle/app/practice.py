@@ -176,7 +176,7 @@ def bot_step(room):
         bot = room.players[BOT_SEAT]
         if need == "pick":
             roster, foes = bot["roster"], room.players[1 - BOT_SEAT]["roster"]
-            n = min(engine.BATTLE_SIZE, len(roster))
+            n = room.pick_count(BOT_SEAT)
             if random.random() < smart:  # 상대 팀 전체에 대한 상성이 좋은 순서
                 order = sorted(range(len(roster)), key=lambda i: -sum(_matchup(roster[i], f) for f in foes))
             else:

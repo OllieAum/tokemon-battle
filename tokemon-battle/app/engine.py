@@ -22,6 +22,8 @@ import urllib.request
 TEAM_MAX = 6  # 데려갈 수 있는 최대 마릿수
 BRING_MIN = 3  # 데려가야 하는 최소 마릿수 (6마리가 안 되는 사람은 가진 만큼)
 BATTLE_SIZE = 3  # 팀 공개 후 실제로 싸우는 마릿수
+TODAY_MAX = 12  # 오늘 잡은 포켓몬 모드에서 데려갈 수 있는 최대 마릿수 (그림 전송량)
+MODES = ("", "today")  # "" = 기본(6마리 데려가 3마리), today = 오늘 잡은 포켓몬만
 TURN_SECONDS = 20.0  # 한 번 고르는 데 주는 시간
 SELECT_SECONDS = 60.0  # 팀 공개 후 3마리를 고르는 시간
 BADGE_BOOST = 1.1  # 체육관 뱃지 타입 기술의 위력 배율 (뱃지 하나당 그 타입)
@@ -385,6 +387,7 @@ class Room:
         self.lock = threading.RLock()
         self.extra_moves = {}  # moves.json 에 없어 PokeAPI 에서 받은 기술. 다른 프로세스도 쓰도록 방에 함께 저장
         self.size = BATTLE_SIZE  # 예전 방식(마릿수 선택)은 없어졌다. size 인자는 호환용
+        self.mode = ""  # MODES 중 하나
         self.practice = None  # 연습 모드면 체육관 번호 (관장이 1번 자리)
         self.practice_smart = 0.0
         self.practice_hello = ""
@@ -490,7 +493,10 @@ class Room:
         with self.lock:
             if self.phase != "waiting" or len(self.players) >= 2:
                 raise ValueError("이미 대전 중인 방이에요. 끝난 뒤 '방 비우기'를 눌러 주세요.")
-            if not isinstance(team, list) or not (BRING_MIN <= len(team) <= TEAM_MAX):
+            if getattr(self, "mode", "") == "today":
+                if not isinstance(team, list) or not (1 <= len(team) <= TODAY_MAX):
+                    raise ValueError("오늘 잡은 포켓몬이 1~%d마리 있어야 이 방에 들어갈 수 있어요." % TODAY_MAX)
+            elif not isinstance(team, list) or not (BRING_MIN <= len(team) <= TEAM_MAX):
                 raise ValueError("포켓몬을 %d~%d마리 데려와 주세요." % (BRING_MIN, TEAM_MAX))
             mons = [build_mon(r, self.store_sprite) for r in team if isinstance(r, dict)]
             for m in mons:
@@ -527,7 +533,7 @@ class Room:
             p = self.players[seat]
             if p["pick"] is not None:
                 raise ValueError("이미 골랐어요.")
-            n = min(BATTLE_SIZE, len(p["roster"]))
+            n = self.pick_count(seat)
             if not isinstance(picks, list) or len(picks) != n:
                 raise ValueError("%d마리를 골라 주세요." % n)
             idx = [clamp_int(i, -1, 99, -1) for i in picks]
@@ -541,6 +547,13 @@ class Room:
             self.v += 1
             if all(q["pick"] is not None for q in self.players):
                 self._start_battle()
+
+    def pick_count(self, seat):
+        """팀 공개 후 싸울 마릿수. 기본은 3(가진 게 적으면 가진 만큼),
+        오늘 잡은 포켓몬 모드는 양쪽이 같은 수로: 3 과 두 사람 중 적게 데려온 수 중 작은 값."""
+        if getattr(self, "mode", "") == "today":
+            return min([BATTLE_SIZE] + [len(q["roster"]) for q in self.players])
+        return min(BATTLE_SIZE, len(self.players[seat]["roster"]))
 
     @staticmethod
     def _check_moves(p, idx, moves):
@@ -617,9 +630,9 @@ class Room:
         """제한 시간이 지났으면 아직 안 고른 사람 대신 골라 준다."""
         with self.lock:
             if self.phase == "select" and self.deadline and time.time() >= self.deadline:
-                for p in self.players:
-                    if p["pick"] is None:  # 시간 안에 못 고르면 데려온 순서대로 앞의 3마리
-                        p["pick"] = list(range(min(BATTLE_SIZE, len(p["roster"]))))
+                for seat, p in enumerate(self.players):
+                    if p["pick"] is None:  # 시간 안에 못 고르면 데려온 순서대로 앞의 마릿수만큼
+                        p["pick"] = list(range(self.pick_count(seat)))
                 self.v += 1
                 self._start_battle()
                 return
@@ -1102,7 +1115,8 @@ class Room:
 
         out = {
             "limit": SELECT_SECONDS,
-            "battleSize": BATTLE_SIZE,
+            "battleSize": self.pick_count(seat if seat is not None else 0),
+            "mode": getattr(self, "mode", ""),
             "players": [
                 {
                     "name": p["name"],
