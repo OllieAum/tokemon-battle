@@ -368,7 +368,7 @@ let chatMsgs = [], lastChat = 0, chatOpen = false;  // 관전 채팅
 let lastEmote = 0, emoteCool = false;  // 선수 감정표현
 const wid = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('');  // 관전 인원 세기용
 let myId = '', prof = null, h2hText = '', endShown = false, endText = '';
-let me = {mons: [], teamMax: 6}, picks = [], selPicks = [], selMoves = {}, selEdit = null, trainer = '', codeIn = '', code = null, pid = null, st = null, timer = null, busy = false;
+let me = {mons: [], teamMax: 6}, picks = [], selPicks = [], selMoves = {}, selMovesInit = false, selEdit = null, trainer = '', codeIn = '', code = null, pid = null, st = null, timer = null, busy = false;
 let lastLog = -1, queue = [], playing = false, built = false, entering = false, sawLobby = false;
 let files = null, folderName = '', openRooms = [], roomsTimer = null;
 /* 앱은 /tokemon-battle/ 처럼 하위 경로에서 열린다. 모든 요청 앞에 붙인다. */
@@ -1233,7 +1233,7 @@ async function enter(asHost, joinCode){
 
 /* ---------- 대전: 상태 받기 ---------- */
 function startPolling(){
-  st = null; lastLog = -1; queue = []; playing = false; built = false; sawLobby = false; selPicks = []; selMoves = {}; selEdit = null; h2hText = ''; endShown = false; endText = ''; h2hStartId = null;
+  st = null; lastLog = -1; queue = []; playing = false; built = false; sawLobby = false; selPicks = []; selMoves = {}; selMovesInit = false; selEdit = null; h2hText = ''; endShown = false; endText = ''; h2hStartId = null;
   chatMsgs = []; lastChat = 0; lastEmote = 0;
   clearInterval(timer);
   timer = setInterval(poll, 700);
@@ -1423,6 +1423,24 @@ function chatDraft(){
   return i ? {value: i.value, focus: document.activeElement === i, pos: i.selectionStart} : null;
 }
 /* 팀 공개: 기술 고르기. 기본은 지금 기술, 바꾸면 레벨업으로 배운 기술 중 1~4개 (서버가 다시 확인) */
+/* 바꾼 기술 기억하기: 포켓몬 고유 id -> 기술 slug 목록 (이 브라우저). 다음 팀 공개 때 미리 골라 둔다 */
+const MOVES_KEY = 'tbb-moves';
+function savedMoveMap(){ try{ return JSON.parse(localStorage.getItem(MOVES_KEY) || '{}') || {}; }catch(e){ return {}; } }
+function rememberMoves(m, slugs){
+  if(!m.key) return;
+  const all = savedMoveMap();
+  if(slugs) all[m.key] = slugs; else delete all[m.key];
+  try{ localStorage.setItem(MOVES_KEY, JSON.stringify(all)); }catch(e){}
+}
+function applySavedMoves(roster){
+  // 지금 후보(pool)에 있는 기술만. 저장한 게 지금 기술과 같으면 바꾼 것이 아니다
+  const all = savedMoveMap();
+  roster.forEach((m, i) => {
+    const want = (all[m.key] || []).filter(s => (m.pool || []).some(x => x.slug === s)).slice(0, 4);
+    const same = want.length === m.moves.length && want.every((s, k) => s === m.moves[k].slug);
+    if(want.length && !same) selMoves[i] = want;
+  });
+}
 function chosenMoves(m, i){
   const ch = selMoves[i];
   if(!ch || !m.pool) return null;
@@ -1449,6 +1467,7 @@ function placeUnderRow(panel, i){
 function renderSelect(){
   const draft = chatDraft();
   const sel = st.select, seat = watching ? null : st.seat;
+  if(!watching && !selMovesInit && sel.players[seat]){ selMovesInit = true; applySavedMoves(sel.players[seat].roster); }
   const n = Math.min(sel.battleSize || BATTLE_N, ((sel.players[seat ?? 0] || {}).roster || []).length);
   const card = (m, i, opts) => {
     const ord = opts.order ? opts.order.indexOf(i) : -1;
@@ -1480,7 +1499,7 @@ function renderSelect(){
           ${locked || !(m.pool || []).length ? '' : `<button class="mvbtn ${selMoves[i] ? 'ch' : ''}" data-mv="${i}" aria-expanded="${selEdit === i}">${selMoves[i] ? '기술 바꿈 · 다시 고르기' : '기술 바꾸기'}</button>`}</div>`).join('')}
           ${!locked && selEdit !== null && me2.roster[selEdit] ? movePickerHTML(me2.roster[selEdit], selEdit) : ''}</div>
         <div class="selbar"><button id="confirm" class="primary" ${!locked && order.length === n ? '' : 'disabled'}>${locked ? '상대를 기다리는 중…' : `이 ${n}마리로 확정`}</button>
-          ${locked ? '' : `<span class="sub" style="margin:0">기술을 바꾸지 않으면 지금 기술 그대로 나가요. 시간 안에 고르지 않으면 앞의 ${n}마리가 자동으로 나가요.</span>`}</div></div>`;
+          ${locked ? '' : `<span class="sub" style="margin:0">기술을 바꾸지 않으면 지금 기술 그대로 나가요. 바꾼 기술은 기억해 두고 다음에도 그대로 가져가요. 시간 안에 고르지 않으면 앞의 ${n}마리가 자동으로 나가요.</span>`}</div></div>`;
   }
   app.innerHTML = `<div class="bar"><span><span class="t">${watching ? '관전 · ' : ''}${st.practice ? (st.practice.kind === 'training' ? '트레이닝 · ' : '연습 · ') : ''}팀 공개</span><span class="h2h">${esc((st.names || []).join(' vs '))}</span><span class="h2h" id="watchers"></span></span>
       <button id="quit">${watching ? '관전 그만하기' : st.practice ? '나가기' : '나가기 (기권패)'}</button></div>
@@ -1507,9 +1526,10 @@ function renderSelect(){
       setErr('');
       const same = cur.length === mon.moves.length && cur.every((x, k) => x === mon.moves[k].slug);
       if(same) delete selMoves[selEdit]; else selMoves[selEdit] = cur;
+      rememberMoves(mon, selMoves[selEdit] || null);
       renderSelect();
     });
-    mp.querySelector('[data-reset]').onclick = () => { delete selMoves[selEdit]; renderSelect(); };
+    mp.querySelector('[data-reset]').onclick = () => { delete selMoves[selEdit]; rememberMoves(mon, null); renderSelect(); };
     mp.querySelector('[data-close]').onclick = () => { selEdit = null; renderSelect(); };
   }
   const cf = document.getElementById('confirm');
