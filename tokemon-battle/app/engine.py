@@ -1097,6 +1097,7 @@ class Room:
         def mine(m):
             return dict(
                 public(m),
+                key=m.get("key", ""),  # 화면이 고른 기술을 포켓몬별로 기억할 때 쓴다
                 abilityName=m["abilityName"],
                 stats=m["stats"],
                 moves=[

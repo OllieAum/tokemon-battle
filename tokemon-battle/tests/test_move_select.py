@@ -17,6 +17,7 @@ def _mon(name, level=50):
         "nature": "hardy",
         "types": ["electric"],
         "moves": [{"slug": "tackle", "name": "몸통박치기"}, {"slug": "thunderbolt", "name": "10만볼트"}],
+        "uid": "uid-" + name,
     }
 
 
@@ -56,6 +57,7 @@ def test_select_view_sends_pool_only_to_owner(env):
     me, op = s["select"]["players"]
     pool = me["roster"][0]["pool"]
     assert pool[0]["slug"] == "tackle" and {"type", "power", "name", "lv"} <= set(pool[0])
+    assert me["roster"][0]["key"] == "uid-A0" and "key" not in op["roster"][0]  # 화면이 기술을 기억하는 키
     assert "pool" not in op["roster"][0]
 
 
