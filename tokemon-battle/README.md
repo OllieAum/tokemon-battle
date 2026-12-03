@@ -93,6 +93,13 @@ PokeTokenBar에서 모은 포켓몬으로 사내 동료와 턴제 대전을 하�
   - `players`: id BIGINT PK auto, uid VARCHAR(120) UNIQUE, name VARCHAR(24), updated_at DATETIME
   - `matches`: id BIGINT PK auto, created_at DATETIME, p1 VARCHAR(120), p2 VARCHAR(120), winner VARCHAR(120) NULL, size TINYINT, turns INT, reason VARCHAR(12)
 
+## 사용량 (나만 보는 대시보드)
+
+- 서버가 playdb `events`(created_at UTC, uid, kind, ref)에 남긴다: `visit` 하루 한 번(Redis 키로 중복 거름), 대전 시작 `pvp`(두 사람 몫)·`gym`·`training`(ref = 방 코드). 실패해도 게임에는 영향 없음.
+- `events`: id BIGINT PK auto, created_at DATETIME, uid VARCHAR(120), kind VARCHAR(12), ref VARCHAR(8) NULL, index(created_at)
+- 보기: 저장소 맨 위에서 `sh tools/usage-dashboard.sh` -> http://127.0.0.1:8765 (새로고침마다 playdb 를 다시 읽음, 이 컴퓨터에서만 열림, VPN 필요). `--once` 는 HTML 파일만 만든다.
+- 앱에는 올리지 않는다 (`tools/` 는 배포 대상 밖).
+
 ## 파일 구성
 
 ```
