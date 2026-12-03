@@ -38,6 +38,11 @@ class MemoryBackend:
     def delete(self, key):
         self._data.pop(key, None)
 
+    def expire(self, key, ttl):
+        item = self._data.get(key)
+        if item:
+            self._data[key] = (time.time() + ttl, item[1])
+
     def set_nx(self, key, value, ttl):
         with self._guard:
             if self.get(key) is not None:
@@ -91,6 +96,9 @@ class RedisBackend:
 
     def delete(self, key):
         self.r.delete(key)
+
+    def expire(self, key, ttl):
+        self.r.expire(key, ttl)
 
     def set_nx(self, key, value, ttl):
         return bool(self.r.set(key, value, ex=ttl, nx=True))
@@ -161,7 +169,10 @@ def load(code):
 def save(room):
     b = backend()
     for key, item in room.sprites.items():
-        b.set(_sprite_key(key), pickle.dumps(item), ROOM_TTL)
+        # Sprite keys are content hashes: write the bytes only if absent, else extend the TTL
+        # so the image outlives this room.
+        if not b.set_nx(_sprite_key(key), pickle.dumps(item), ROOM_TTL):
+            b.expire(_sprite_key(key), ROOM_TTL)
     room.sprites = {}
     b.set(_room_key(room.code), pickle.dumps(room), ROOM_TTL)
     b.set(_ver_key(room.code), json.dumps({"v": room.v, "deadline": room.deadline}).encode(), ROOM_TTL)

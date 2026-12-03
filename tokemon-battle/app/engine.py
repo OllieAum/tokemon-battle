@@ -8,6 +8,7 @@
 """
 
 import base64
+import hashlib
 import json
 import math
 import os
@@ -444,7 +445,9 @@ class Room:
         mime = "image/gif" if raw[:4] == b"GIF8" else "image/png" if raw[:8] == b"\x89PNG\r\n\x1a\n" else None
         if not mime:
             return None
-        key = secrets.token_hex(8)
+        # Content-addressed: the same image always maps to the same key, so it is stored once.
+        # A random key per join stored ~17K copies of the same images (Valkey 93%, 2026-12-02).
+        key = hashlib.sha256(raw).hexdigest()[:16]
         self.sprites[key] = (mime, raw)
         return "/rs/" + key
 
