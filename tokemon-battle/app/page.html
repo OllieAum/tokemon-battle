@@ -204,6 +204,11 @@ input{border:2px solid var(--line);background:var(--panel);border-radius:10px;pa
 .detail h3:first-child{margin-top:0}
 .mrow{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
 .mrow .x{font-weight:800;min-width:2.6em}
+.mvhead{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 6px}
+.mvhead h3{margin:0}
+.mvhead span{display:flex;gap:6px}
+.mvhead button{font-size:12px;padding:4px 10px}
+.mvhead .chg{font-size:12px;color:var(--hp);font-weight:700}
 .mv2{border:1.5px solid var(--hair);border-left:8px solid var(--c,var(--line));border-radius:10px;padding:6px 10px;margin-bottom:6px}
 .mv2 .t{display:flex;justify-content:space-between;gap:8px;font-weight:700}
 .mv2 small{display:block;color:var(--soft);font-size:12px}
@@ -789,11 +794,12 @@ function detailHTML(){
   const def = [row(4, '×4'), row(2, '×2'), row(0.5, '×½'), row(0.25, '×¼'), row(0, '무효')].join('') || '<p class="sub" style="margin:0">특별한 약점·내성이 없어요.</p>';
   // 공격 상성: 위력 있는 기술로 효과가 굉장한 타입
   const hits = new Set();
-  for(const mv of m.moves || []){
+  const myMoves = effectiveMoves(m), changed = myMoves !== m.moves;
+  for(const mv of myMoves){
     const d = moveInfo[mv.slug];
     if(d && d.cls !== 'status' && d.power) for(const t of GAME.types) if(effOn(d.type, [t]) >= 2) hits.add(t);
   }
-  const moves = (m.moves || []).map(mv => {
+  const moves = myMoves.map(mv => {
     const d = moveInfo[mv.slug];
     if(d === undefined) return `<div class="mv2"><div class="t"><span>${esc(mv.name)}</span></div><small>불러오는 중…</small></div>`;
     const t = d ? d.type : 'normal', stab = d && d.cls !== 'status' && types.includes(t);
@@ -827,8 +833,57 @@ function detailHTML(){
         <h3>개체값 · 능력치 (Lv.${m.level})</h3>
         <table class="ivt"><thead><tr><th>능력치</th><th class="n">종족값</th><th>개체값</th><th class="n"></th><th class="n" title="트레이닝으로 얻는 노력값 (능력치마다 최대 252)">노력값</th><th class="n">실제</th></tr></thead><tbody>${ivRows}</tbody></table>
         <p class="sub" style="margin:6px 0 0">개체값 합계 ${ivSum} / 186 · 노력값 합계 ${evTotal(evsOf(m))} / 510 (트레이닝으로 올려요)</p></div>
-      <div><h3>기술</h3>${moves}</div>
+      <div><div class="mvhead"><h3>기술${changed ? ' <span class="chg">바꾼 기술 · 다음 대전에 가져가요</span>' : ''}</h3>
+        <span>${changed ? '<button id="mvreset">지금 기술로</button>' : ''}<button id="mvedit" aria-expanded="${detailEdit}">${detailEdit ? '닫기' : '기술 바꾸기'}</button></span></div>
+        ${detailEdit ? detailPickerHTML(m) : ''}${moves}</div>
     </div></div>`;
+}
+/* 내 포켓몬 상세에서 기술 미리 고르기. 저장은 팀 공개 화면과 같은 곳(tbb-moves, 포켓몬 고유 id) */
+let detailEdit = false;
+const poolCache = {};  // 포켓몬 고유 id -> 후보 [{slug, name, lv, type, ...}]
+function savedSlugs(m){ return savedMoveMap()[keyOf(m)] || null; }
+function effectiveMoves(m){
+  const s = savedSlugs(m);
+  if(!s || !s.length) return m.moves || [];
+  const pool = poolCache[keyOf(m)];
+  return s.map(slug => (m.moves || []).find(x => x.slug === slug) || (pool || []).find(x => x.slug === slug) || {slug, name: slug.replace(/-/g, ' ')});
+}
+async function loadPool(m){
+  const k = keyOf(m);
+  if(poolCache[k]) return poolCache[k];
+  const r = await call(`/api/pool?id=${m.id}&level=${m.level}&cur=${encodeURIComponent((m.moves || []).map(x => x.slug).join(','))}`);
+  poolCache[k] = r.pool || [];
+  for(const d of poolCache[k]) if(!moveInfo[d.slug]) moveInfo[d.slug] = d;
+  return poolCache[k];
+}
+function detailPickerHTML(m){
+  const pool = poolCache[keyOf(m)];
+  if(!pool) return '<p class="sub">기술 후보를 불러오는 중…</p>';
+  const cur = savedSlugs(m) || (m.moves || []).map(x => x.slug);
+  return `<div class="mvpick" id="dmvpick" style="margin-bottom:8px"><div class="hd"><b>${cur.length}/4 · 다음 대전에 가져갈 기술</b></div>
+    <div class="ls">${pool.map(mv => `<button data-dslug="${esc(mv.slug)}" class="${cur.includes(mv.slug) ? 'on' : ''}" aria-pressed="${cur.includes(mv.slug)}">
+      <span><span style="color:${(TYPE[mv.type] || [])[1] || 'inherit'}">●</span> ${esc(mv.name)}</span>
+      <small>${mv.power ? '위력 ' + mv.power : CLS[mv.cls] || ''} · ${mv.lv ? 'Lv.' + mv.lv : '지금'}</small></button>`).join('')}</div>
+    <p class="sub" style="margin:6px 0 0">지금 기술과 Lv.${m.level}까지 배우는 기술 중 1~4개. 팀 공개 화면에서 이 기술이 미리 골라져 있어요.</p></div>`;
+}
+function bindDetailMoves(m){
+  const ed = document.getElementById('mvedit');
+  if(ed) ed.onclick = async () => {
+    detailEdit = !detailEdit; refreshGrid();
+    if(detailEdit && !poolCache[keyOf(m)]){ try{ await loadPool(m); }catch(e){ setErr(e.message); } refreshGrid(); }
+  };
+  const rs = document.getElementById('mvreset');
+  if(rs) rs.onclick = () => { rememberMoves({key: keyOf(m)}, null); refreshGrid(); };
+  app.querySelectorAll('[data-dslug]').forEach(b => b.onclick = () => {
+    const cur = (savedSlugs(m) || (m.moves || []).map(x => x.slug)).slice(), at = cur.indexOf(b.dataset.dslug);
+    if(at >= 0){ if(cur.length > 1) cur.splice(at, 1); else return setErr('기술은 하나 이상 있어야 해요.'); }
+    else if(cur.length < 4) cur.push(b.dataset.dslug);
+    else return setErr('기술은 4개까지예요. 빼고 싶은 기술을 먼저 눌러 주세요.');
+    setErr('');
+    const same = cur.length === (m.moves || []).length && cur.every((x, k) => x === m.moves[k].slug);
+    rememberMoves({key: keyOf(m)}, same ? null : cur);
+    refreshGrid();
+  });
 }
 /* 내 포켓몬들의 기술 정보를 한 번에 받아 둔다 */
 async function loadMoves(){
@@ -1033,10 +1088,12 @@ function bindCards(){
     if(nc) nc.onclick = () => saveNick('');
   }
   if(m && fb) fb.onclick = () => { toggleFav(focusIdx); refreshGrid(); };
+  if(m) bindDetailMoves(m);
   app.querySelectorAll('.card').forEach(b => b.onclick = () => {
     const i = +b.dataset.i, at = picks.indexOf(i);
     if(at >= 0) picks.splice(at, 1); else if(picks.length < max) picks.push(i);
     savePicks();
+    if(focusIdx !== i) detailEdit = false;  // 다른 포켓몬이면 기술 고르기는 닫는다
     focusIdx = i;  // 마지막에 누른 포켓몬을 상세로 보여 준다
     const before = b.getBoundingClientRect().top;
     renderSetup();
