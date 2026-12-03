@@ -7,6 +7,8 @@
 playdb 테이블 (테이블 생성 API 로 한 번 만든다. README 참고)
 - players(id, uid UNIQUE, name, updated_at)            uid = 로그인 이메일, name = 트레이너 이름
 - matches(id, created_at, p1, p2, winner, size, turns, reason)   winner 가 NULL 이면 무승부
+- events(id, created_at, uid, kind, ref)   사용량 집계용 (created_at 은 UTC)
+  kind: visit(하루 한 번) / pvp·gym·training(대전 시작, ref = 방 코드)
 
 승패·상대전적·레이팅·순위는 matches 만 보고 계산한다. 따로 세는 숫자가 없어서 어긋날 일이 없다.
 레이팅은 Elo: 모두 1000점에서 시작, K=32, 대전 순서대로 다시 계산한다.
@@ -105,6 +107,10 @@ class PlaydbRecords:
             if not pdb.query("SELECT id FROM badges WHERE uid = %s AND gym = %s", [uid, gym]).records:
                 pdb.insert_row("badges", {"uid": uid, "gym": gym})
 
+    def add_event(self, row: dict) -> None:
+        with self._client() as pdb:
+            pdb.insert_row("events", row)
+
 
 class KVRecords:
     """playdb 를 붙이기 전 임시 저장소. 대전 기록 전체를 JSON 하나로 둔다."""
@@ -153,6 +159,9 @@ class KVRecords:
             allb = self._get(self.B_KEY, {})
             allb.setdefault(uid, {}).setdefault(str(gym), time.strftime("%Y-%m-%d %H:%M:%S"))
             store.backend().set(self.B_KEY, json.dumps(allb, ensure_ascii=False).encode(), KV_TTL)
+
+    def add_event(self, row: dict) -> None:
+        pass  # 임시 저장소에는 사용량을 남기지 않는다
 
 
 def backend():
@@ -414,3 +423,34 @@ def profile(uid: str) -> dict:
         "ranking": top,
         "storage": storage_name(),
     }
+
+
+# ----------------------------------------------------------------------------
+# 사용량 (나만 보는 대시보드용, tools/usage_dashboard.py 가 읽는다)
+# ----------------------------------------------------------------------------
+EVENT_KINDS = ("visit", "pvp", "gym", "training")
+
+
+def log_event(uid: str, kind: str, ref: str = "") -> None:
+    """실패해도 게임에는 영향이 없게 조용히 넘어간다."""
+    if not uid or kind not in EVENT_KINDS:
+        return
+    row = {
+        "created_at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()),
+        "uid": uid[:120],
+        "kind": kind,
+        "ref": ref[:8],
+    }
+    try:
+        backend().add_event(row)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("tokemon-battle: 사용량 기록 실패 {}: {}", kind, e)
+
+
+def log_visit(uid: str) -> None:
+    """하루(한국 시간) 한 번만 남긴다. 중복은 Redis 키로 거른다."""
+    if not uid:
+        return
+    day = time.strftime("%Y%m%d", time.gmtime(time.time() + 9 * 3600))
+    if store.rate_ok("visit", day, uid, 26 * 3600):
+        log_event(uid, "visit")

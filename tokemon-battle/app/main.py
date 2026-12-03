@@ -181,6 +181,7 @@ def index() -> HTMLResponse:
 @app.get("/api/me")
 def me(request: Request) -> dict:
     uid = _uid(request)
+    records.log_visit(uid)
     try:
         name = records.name_of(uid, _login_name(request)) if uid else _login_name(request)
     except Exception:  # noqa: BLE001 - 전적 저장소가 잠깐 안 돼도 화면은 뜬다
@@ -304,11 +305,22 @@ async def join(request: Request) -> dict:
     boost = practice.boost_types(await run_in_threadpool(_badges_safe, uid))
     team = await run_in_threadpool(_with_evs, body.get("team"), uid)
     pid = await run_in_threadpool(_mutate, code, lambda room: room.join(name, team, uid, boost))
+    await run_in_threadpool(_log_pvp_start, code)
     try:
         await run_in_threadpool(records.set_name, uid, name)
     except Exception as e:  # noqa: BLE001
         logger.warning("tokemon-battle: 이름 저장 실패: {}", e)
     return {"pid": pid, "code": code}
+
+
+def _log_pvp_start(code: str) -> None:
+    """두 번째 사람이 들어와 대전이 시작되면 두 사람 몫으로 남긴다."""
+    room = store.load(code)
+    if room is None or len(room.players) != 2 or getattr(room, "practice", None):
+        return
+    if store.rate_ok("pvplog", code, "", store.ROOM_TTL):  # 두 join 이 겹쳐도 한 번만
+        for p in room.players:
+            records.log_event(p.get("uid", ""), "pvp", code)
 
 
 def _feeds(out: dict, code: str, c: int, em: int = -1) -> dict:
@@ -565,6 +577,7 @@ def _create_training(name: str, team: list, uid: str, boost: list) -> dict:
         try:
             pid = room.join(name, team, uid, boost)
             room.join("야생 포켓몬", wild, "")
+            records.log_event(uid, "training", code)
             practice.bot_step(room)
         except ValueError as e:
             store.delete(code)
@@ -606,6 +619,7 @@ def _create_practice(g: dict, name: str, team: list, uid: str, boost: list) -> d
         try:
             pid = room.join(name, team, uid, boost)
             room.join(g["leader"], practice.bot_team(g), "")
+            records.log_event(uid, "gym", code)
             practice.bot_step(room)  # 관장은 팀 공개에서 바로 고른다
         except ValueError as e:
             store.delete(code)
