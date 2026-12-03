@@ -840,7 +840,7 @@ async function loadMoves(){
     }catch(e){ return; }
   }
   const el = document.getElementById('detail');
-  if(el) el.innerHTML = detailHTML();
+  if(el){ el.innerHTML = detailHTML(); if(tab === 'mons') bindCards(); }  // 다시 그린 상세 창의 버튼(별칭·즐겨찾기·기술)도 다시 연결
 }
 
 /* 상세를 누른 카드가 있는 줄 바로 다음에 끼운다. 한 줄의 카드 수는 화면 폭에 따라 달라서 그린 뒤에 센다 */
