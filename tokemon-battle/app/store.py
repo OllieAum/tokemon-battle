@@ -184,6 +184,7 @@ def save(room):
         "size": room.size,
         "turn": room.turn,
         "practice": getattr(room, "practice", None),
+        "mode": getattr(room, "mode", ""),
         "names": [p["name"] for p in room.players],
         "ts": time.time(),
     }

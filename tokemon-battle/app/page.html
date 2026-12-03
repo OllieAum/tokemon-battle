@@ -227,6 +227,10 @@ input{border:2px solid var(--line);background:var(--panel);border-radius:10px;pa
 .h2h{font-weight:700;color:var(--soft);font-size:14px;margin-left:10px}
 @media (max-width:700px){.recs{grid-template-columns:1fr}}
 .room{display:flex;align-items:center;gap:10px;justify-content:space-between;border:2px solid var(--hair);border-radius:12px;padding:8px 12px;background:var(--panel)}
+.room .mode{font-size:12px;font-weight:800;padding:2px 8px;border-radius:999px;background:var(--ink);color:var(--paper);white-space:nowrap}
+.todayrow{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 10px}
+.todayrow .slot{width:40px;height:40px;display:grid;place-items:center;border-radius:8px;background:var(--paper);font-size:12px}
+.todayrow .slot img{max-width:40px;max-height:40px;image-rendering:pixelated}
 .room b{font-family:ui-monospace,Menlo,monospace;letter-spacing:.1em}
 
 /* 대전 화면 */
@@ -465,6 +469,7 @@ async function parseFiles(){
       types: pokemonTypes(fid, det.types), ability: prof.abilityName || '',
       abilityName: await localName('ability', prof.abilityName || '', lang),
       gender: prof.gender, shiny, rarity: e.rarity, moves,
+      caughtAt: typeof e.caughtAt === 'number' ? (APPLE_EPOCH + e.caughtAt) * 1000 : null,  // 잡은 시각 (ms)
       front: pickSprite(prefixes, (shiny ? ['sha.gif', 'shs.png'] : []).concat(['a.gif', 's.png'])),
       back: pickSprite(prefixes, ['back-a.gif', 'back-s.png']),
     });
@@ -472,7 +477,18 @@ async function parseFiles(){
   mons.sort((a, b) => (b.level - a.level) || String(a.name).localeCompare(String(b.name)));
   setMons(mons);
 }
-const BRING_MAX = 6, BRING_MIN = 3, BATTLE_N = 3;
+const BRING_MAX = 6, BRING_MIN = 3, BATTLE_N = 3, TODAY_MAX = 12;
+const APPLE_EPOCH = 978307200;  // PokeTokenBar 의 caughtAt 은 2001-01-01 기준 초
+/* 오늘 잡은 포켓몬 모드: 이 컴퓨터 날짜 기준 오늘 잡은 포켓몬 (최근 순, 최대 TODAY_MAX) */
+let hostMode = (() => { try{ return localStorage.getItem('tbb-mode') === 'today' ? 'today' : ''; }catch(e){ return ''; } })();
+const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+function todayIdx(){
+  const now = new Date();
+  return me.mons.map((m, i) => [m, i]).filter(([m]) => m.caughtAt && sameDay(new Date(m.caughtAt), now))
+    .sort((a, b) => b[0].caughtAt - a[0].caughtAt).slice(0, TODAY_MAX).map(([, i]) => i);
+}
+const noCaughtInfo = () => me.mons.length && me.mons.every(m => m.caughtAt == null);  // 이 기능 전에 저장한 목록
+const MODE_TEXT = {'': '기본 · 6마리 중 3마리', today: '오늘 잡은 포켓몬'};
 const bringN = () => Math.min(BRING_MAX, me.mons.length);  // 데려가야 하는 마릿수
 function pokemonTypes(id, types){
   // Keep form-specific types from PokeTokenBar; fill missing data from the bundled PokéAPI snapshot.
@@ -843,7 +859,7 @@ function battlesHTML(){
 }
 function roomsHTML(){
   if(!openRooms.length) return `<p class="sub" style="margin:0">지금 기다리는 방이 없어요. 포켓몬을 불러온 뒤 방을 만들어 보세요.</p>`;
-  return openRooms.map(r => `<div class="room"><span><b>${esc(r.code)}</b> · ${esc(r.host || '트레이너')} 님이 기다리는 중</span>
+  return openRooms.map(r => `<div class="room"><span><b>${esc(r.code)}</b> · ${esc(r.host || '트레이너')} 님이 기다리는 중${r.mode === 'today' ? ' <span class="mode">오늘 잡은 포켓몬</span>' : ''}</span>
     <button data-code="${esc(r.code)}">들어가기</button></div>`).join('');
 }
 function bindRooms(){
@@ -869,6 +885,15 @@ function stripHTML(){
     ${ok ? '' : `<span class="sub selection-warning">${bringN()}마리를 골라야 해요</span>`}
     <button data-tab="mons">바꾸기</button></div>`;
 }
+function todayBoxHTML(){
+  const idx = todayIdx();
+  const head = `<p class="sub">오늘 잡은 포켓몬만 모두 데려가요. 서로 오늘 잡은 포켓몬을 전부 보고 ${BATTLE_N}마리를 골라 싸워요. 두 사람 중 오늘 잡은 포켓몬이 ${BATTLE_N}마리보다 적은 쪽이 있으면 그 수만큼으로 싸워요.</p>`;
+  if(noCaughtInfo()) return head + `<p class="note">잡은 날짜가 없는 예전 목록이에요. 내 포켓몬 탭에서 PokeTokenBar 폴더를 다시 불러와 주세요.</p>`;
+  if(!idx.length) return head + `<p class="note">오늘 잡은 포켓몬이 없어요. 새로 잡았다면 내 포켓몬 탭에서 폴더를 다시 불러와 주세요.</p>`;
+  return head + `<b>오늘 잡은 포켓몬 ${idx.length}마리${idx.length >= TODAY_MAX ? ` (최근 ${TODAY_MAX}마리)` : ''}</b>
+    <div class="todayrow">${idx.map(i => { const m = me.mons[i], u = spriteURL(m.front);
+      return `<span class="slot" title="${esc(shownName(m))}">${u ? `<img src="${esc(u)}" alt="${esc(shownName(m))}">` : esc(shownName(m).slice(0, 2))}</span>`; }).join('')}</div>`;
+}
 function renderSetup(){
   const max = bringN();
   const loaded = !!files;
@@ -886,7 +911,10 @@ function renderSetup(){
     </div>
     ${loaded ? `<div class="block two">
       <div class="box"><h2>방 만들기</h2>
-        <p class="sub">방을 만들면 4자리 코드가 나와요. 상대에게 알려 주거나, 상대가 위 목록에서 바로 들어오면 됩니다. 상대가 들어오면 서로 데려온 포켓몬을 공개하고, 그중 ${BATTLE_N}마리를 골라 싸워요.</p>
+        <div class="seg" role="radiogroup" aria-label="대전 방식">${Object.entries(MODE_TEXT).map(([k, v]) =>
+          `<button role="radio" data-mode="${k}" class="${hostMode === k ? 'on' : ''}" aria-checked="${hostMode === k}">${v}</button>`).join('')}</div>
+        ${hostMode === 'today' ? todayBoxHTML() : `<p class="sub">위에서 고른 6마리를 데려가요. 상대가 들어오면 서로 데려온 포켓몬을 공개하고, 그중 ${BATTLE_N}마리를 골라 싸워요.</p>`}
+        <p class="sub">방을 만들면 4자리 코드가 나와요. 상대에게 알려 주거나, 상대가 위 목록에서 바로 들어오면 됩니다.</p>
         <button id="host" class="primary">방 만들기</button></div>
       <div class="box"><h2>코드로 들어가기</h2>
         <p class="sub">상대에게 받은 방 코드를 입력하세요.</p>
@@ -950,6 +978,10 @@ function renderSetup(){
   const ci = document.getElementById('codein');
   if(ci){ ci.oninput = e => codeIn = e.target.value.toUpperCase(); ci.onkeydown = e => { if(e.key === 'Enter') enter(false); }; }
   const ho = document.getElementById('host'); if(ho) ho.onclick = () => enter(true);
+  app.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => {
+    hostMode = b.dataset.mode; try{ localStorage.setItem('tbb-mode', hostMode); }catch(e){}
+    renderSetup();
+  });
   const jo = document.getElementById('join'); if(jo) jo.onclick = () => enter(false);
   bindRooms(); bindGyms();
   const tr = document.getElementById('training'); if(tr) tr.onclick = startTraining;
@@ -998,8 +1030,8 @@ async function pack(name){
 }
 
 /* 데려갈 포켓몬을 서버로 보낼 형태로 (별칭이 있으면 별칭을 이름으로) */
-async function packTeam(){
-  return await Promise.all(picks.map(async i => {
+async function packTeam(idx = picks){
+  return await Promise.all(idx.map(async i => {
     const m = me.mons[i];
     const [frontData, backData] = await Promise.all([pack(m.front), pack(m.back)]);
     return Object.assign({}, m, {name: shownName(m), frontData, backData});
@@ -1132,22 +1164,36 @@ async function enter(asHost, joinCode){
     setTab('mons');
     return setErr(joinCode ? `${codeIn} 방에 들어가려면 먼저 내 PokeTokenBar 폴더를 불러와 주세요. 불러오면 코드 칸에 채워 둘게요.` : '먼저 내 PokeTokenBar 폴더를 불러와 주세요.');
   }
-  if(me.mons.length < BRING_MIN) return setErr(`포켓몬이 ${BRING_MIN}마리 이상 있어야 대전할 수 있어요.`);
-  if(picks.length !== bringN()) return setErr(`데려갈 포켓몬 ${bringN()}마리를 골라 주세요. 지금은 ${picks.length}마리예요.`);
-  let c = '';
-  if(!asHost){
+  // 방 방식에 따라 데려갈 포켓몬: 기본은 고른 6마리, 오늘 모드는 오늘 잡은 포켓몬 전부
+  const teamFor = mode => {
+    if(mode === 'today'){
+      if(noCaughtInfo()) return '잡은 날짜가 없는 예전 목록이에요. 내 포켓몬 탭에서 PokeTokenBar 폴더를 다시 불러와 주세요.';
+      const idx = todayIdx();
+      return idx.length ? idx : '오늘 잡은 포켓몬만 나가는 방이에요. 오늘 잡은 포켓몬이 없어요.';
+    }
+    if(me.mons.length < BRING_MIN) return `포켓몬이 ${BRING_MIN}마리 이상 있어야 대전할 수 있어요.`;
+    if(picks.length !== bringN()) return `데려갈 포켓몬 ${bringN()}마리를 골라 주세요. 지금은 ${picks.length}마리예요.`;
+    return picks;
+  };
+  let c = '', idx = null;
+  if(asHost){
+    idx = teamFor(hostMode);
+    if(typeof idx === 'string') return setErr(idx);
+  }else{
     c = String(joinCode || codeIn || '').trim().toUpperCase();
     if(!/^[A-Z0-9]{4}$/.test(c)) return setErr('방 코드 4자리를 입력해 주세요.');
   }
   setBusy(asHost ? '방을 만드는 중입니다…' : `${c} 방에 들어가는 중입니다…`);
   try{
-    if(asHost) c = (await call('/api/create', {})).code;
+    if(asHost) c = (await call('/api/create', {mode: hostMode})).code;
     else{
       const room = await call('/api/room?code=' + encodeURIComponent(c));
       if(room.phase !== 'waiting' || room.names.length >= 2){ setBusy(''); refreshRooms(); return setErr('이미 대전 중인 방이에요.'); }
+      idx = teamFor(room.mode || '');
+      if(typeof idx === 'string'){ setBusy(''); return setErr(idx); }
     }
     setBusy('포켓몬 데이터를 보내는 중입니다…');
-    const team = await packTeam();
+    const team = await packTeam(idx);
     const r = await call('/api/join', {code: c, name: trainer, team}, 30000);
     tab = 'battle'; try{ localStorage.setItem('tbb-tab', 'battle'); }catch(e){}  // 끝나고 돌아올 탭
     code = c; pid = r.pid; save(); entering = false; startPolling();
@@ -1395,7 +1441,7 @@ function renderSelect(){
     const locked = !!sel.myPick;
     const order = locked ? sel.myPick : selPicks;
     body = `<div class="block sel"><h2>상대 ${esc(op.name)}의 포켓몬 ${state(op)}</h2>
-        <p class="sub">상대는 이 중 ${n}마리를 골라 나와요. 기술과 개체값은 공개되지 않아요.</p>
+        <p class="sub">${sel.mode === 'today' ? `오늘 잡은 포켓몬 대전이에요. ${n < BATTLE_N ? `한쪽이 오늘 잡은 포켓몬이 ${n}마리라 서로 ${n}마리씩 싸워요. ` : ''}` : ''}상대는 이 중 ${n}마리를 골라 나와요. 기술과 개체값은 공개되지 않아요.</p>
         <div class="pv">${op.roster.map((m, i) => card(m, i, {})).join('')}</div></div>
       <div class="block sel"><h2>내 포켓몬에서 ${n}마리 고르기 ${locked ? '<span class="state ok">선택 완료</span>' : `<span class="state">${order.length}/${n}</span>`}</h2>
         <p class="sub">누른 순서대로 나가요. 첫 번째가 선발이에요. 카드 아래 숫자는 상대 ${op.roster.length}마리 기준 상성이에요.</p>
