@@ -16,7 +16,8 @@ import time
 from loguru import logger
 from modules.config import get_settings
 
-ROOM_TTL = 6 * 3600  # 마지막 변경 후 이만큼 지나면 방이 사라진다
+ROOM_TTL = 2 * 3600  # 마지막 변경 후 이만큼 지나면 방이 사라진다
+ENDED_TTL = 10 * 60  # 끝난 방은 결과 화면용으로 이만큼만 둔다 (공용 Redis 사용량)
 PREFIX = "tbb:"
 
 
@@ -160,11 +161,12 @@ def load(code):
 
 def save(room):
     b = backend()
-    for key, item in room.sprites.items():
+    for key, item in room.sprites.items():  # 그림 내용으로 만든 키라 같은 그림은 덮어쓰며 만료만 늘어난다
         b.set(_sprite_key(key), pickle.dumps(item), ROOM_TTL)
     room.sprites = {}
-    b.set(_room_key(room.code), pickle.dumps(room), ROOM_TTL)
-    b.set(_ver_key(room.code), json.dumps({"v": room.v, "deadline": room.deadline}).encode(), ROOM_TTL)
+    ttl = ENDED_TTL if room.phase == "ended" else ROOM_TTL
+    b.set(_room_key(room.code), pickle.dumps(room), ttl)
+    b.set(_ver_key(room.code), json.dumps({"v": room.v, "deadline": room.deadline}).encode(), ttl)
     meta = {
         "code": room.code,
         "phase": room.phase,
@@ -175,7 +177,7 @@ def save(room):
         "ts": time.time(),
     }
     raw = json.dumps(meta, ensure_ascii=False).encode()
-    b.set(_meta_key(room.code), raw, ROOM_TTL)
+    b.set(_meta_key(room.code), raw, ttl)
     b.hset(INDEX_KEY, room.code, raw)  # 방 목록은 이 hash 하나만 읽는다 (전체 키 SCAN 금지)
 
 
@@ -305,7 +307,8 @@ def list_rooms():
         except Exception:
             stale.append(code)
             continue
-        if now - m.get("ts", 0) > ROOM_TTL:  # 방 자체가 만료된 항목은 정리
+        ttl = ENDED_TTL if m.get("phase") == "ended" else ROOM_TTL
+        if now - m.get("ts", 0) > ttl:  # 방 자체가 만료된 항목은 정리
             stale.append(code)
             continue
         out.append(m)
