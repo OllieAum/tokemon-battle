@@ -18,7 +18,7 @@ Routes:
     GET  /api/watch      관전 ?code=&v=&l=&w=&c=  (공개 정보만, c 이후 관전 채팅 포함)
     POST /api/chat       관전 채팅 {code, text} (관전자만, 120자, 1초에 한 번)
     POST /api/emote      선수 감정표현 {code, pid, e: 0~9} (2초에 한 번, 상태 조회 em 이후로 전달)
-    POST /api/choose     팀 공개 후 싸울 3마리 고르기 {code, pid, picks}
+    POST /api/choose     팀 공개 후 싸울 3마리 고르기 {code, pid, picks, moves?} (moves: picks 마다 기술 slug 1~4개 또는 null=원래 기술)
     POST /api/action     기술/교체 고르기 {code, pid, kind, index}
     GET  /api/gyms       연습 모드 체육관 목록과 내 뱃지
     POST /api/practice   연습 대전 시작 {gym, name, team} -> {code, pid}
@@ -455,7 +455,9 @@ async def choose(request: Request) -> dict:
     """팀 공개 후 싸울 3마리 고르기 {code, pid, picks: [데려온 포켓몬 번호 3개, 첫 번째가 선발]}"""
     body = await _body(request)
     code = _code(body.get("code"))
-    await run_in_threadpool(_mutate, code, lambda room: room.choose(body.get("pid"), body.get("picks")))
+    await run_in_threadpool(
+        _mutate, code, lambda room: room.choose(body.get("pid"), body.get("picks"), body.get("moves"))
+    )
     return {"ok": True}
 
 

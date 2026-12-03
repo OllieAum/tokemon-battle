@@ -155,6 +155,28 @@ SLUG_RE = re.compile(r"^[a-z0-9-]{1,40}$")
 with open(os.path.join(os.path.dirname(__file__), "moves.json"), encoding="utf-8") as _f:
     MOVES = json.load(_f)
 BUNDLED = frozenset(MOVES)
+
+# 팀 공개 때 바꿔 들 수 있는 기술 후보: 포켓몬 번호마다 레벨업으로 배우는 기술과 레벨 (tools/gen_learnsets.py)
+with open(os.path.join(os.path.dirname(__file__), "learnsets.json"), encoding="utf-8") as _f:
+    _LS = json.load(_f)
+MOVE_NAMES = _LS["names"]
+LEARNSETS = _LS["mons"]
+POOL_MAX = 60  # 한 포켓몬의 후보 수 상한 (화면·저장 크기)
+
+
+def move_pool(pid, level, current):
+    """지금 기술 + 이 레벨까지 레벨업으로 배우는 기술. [{slug, name, lv}] (lv 0 = 지금 든 기술)"""
+    out = [{"slug": mv["slug"], "name": mv["name"], "lv": 0} for mv in current]
+    seen = {mv["slug"] for mv in current}
+    for item in (LEARNSETS.get(str(pid)) or "").split():
+        slug, _, lv = item.partition(":")
+        if slug in seen or int(lv) > level or len(out) >= POOL_MAX:
+            continue
+        seen.add(slug)
+        out.append({"slug": slug, "name": MOVE_NAMES.get(slug, slug), "lv": int(lv)})
+    return out
+
+
 MOVES_LOCK = threading.Lock()
 FALLBACK = {
     "type": "normal",
@@ -320,7 +342,8 @@ def build_mon(raw, store):
     for mv in (raw.get("moves") or [])[:4]:
         slug = str(mv.get("slug", ""))
         if SLUG_RE.match(slug):
-            moves.append({"slug": slug, "name": str(mv.get("name") or slug)[:24], "pp": 0, "maxpp": 0})
+            name = MOVE_NAMES.get(slug) or str(mv.get("name") or slug)[:24]  # 한국어 이름이 있으면 그것으로
+            moves.append({"slug": slug, "name": name, "pp": 0, "maxpp": 0})
     # 노력값은 서버가 저장된 값으로 채워 넣는다 (화면에서 보낸 값은 main 에서 덮어씀)
     evs = {k: clamp_int((raw.get("evs") or {}).get(k), 0, 252, 0) for k in STATS}
     stats = calc_stats(base, ivs, level, str(raw.get("nature", "")), evs)
@@ -349,6 +372,8 @@ def build_mon(raw, store):
         },  # 쓰러뜨리면 주는 노력값
         "went": False,  # 대전에 한 번이라도 나갔는지 (트레이닝 노력값은 나간 포켓몬만)
     }
+    # 연습에서는 레벨을 50 으로 맞추지만, 배운 기술은 원래 레벨 기준
+    m["pool"] = move_pool(m["id"], clamp_int(raw.get("learnLevel"), 1, 100, level), moves)
     fresh_volatile(m)
     return m
 
@@ -488,7 +513,8 @@ class Room:
             return pid
 
     # -- 팀 공개 후 3마리 고르기 --
-    def choose(self, pid, picks):
+    def choose(self, pid, picks, moves=None):
+        """picks: 데려온 포켓몬 번호 (첫 번째가 선발). moves: picks 마다 기술 slug 1~4개, 없거나 null 이면 원래 기술."""
         with self.lock:
             seat = self.seat_of(pid)
             if seat is None:
@@ -504,10 +530,35 @@ class Room:
             idx = [clamp_int(i, -1, 99, -1) for i in picks]
             if len(set(idx)) != n or any(not (0 <= i < len(p["roster"])) for i in idx):
                 raise ValueError("고른 포켓몬이 올바르지 않아요.")
+            sets = self._check_moves(p, idx, moves)
+            for i, ms in zip(idx, sets):
+                if ms is not None:
+                    p["roster"][i] = dict(p["roster"][i], moves=ms)
             p["pick"] = idx
             self.v += 1
             if all(q["pick"] is not None for q in self.players):
                 self._start_battle()
+
+    @staticmethod
+    def _check_moves(p, idx, moves):
+        if moves is None:
+            return [None] * len(idx)
+        if not isinstance(moves, list) or len(moves) != len(idx):
+            raise ValueError("기술 선택이 올바르지 않아요.")
+        out = []
+        for i, ms in zip(idx, moves):
+            if ms is None:
+                out.append(None)
+                continue
+            mon = p["roster"][i]
+            pool = {mv["slug"]: mv for mv in mon.get("pool") or []}
+            if not isinstance(ms, list) or not (1 <= len(ms) <= 4) or len({str(x) for x in ms}) != len(ms):
+                raise ValueError("%s의 기술은 1~4개를 겹치지 않게 골라 주세요." % mon["name"])
+            ms = [str(x) for x in ms]
+            if any(s not in pool for s in ms):
+                raise ValueError("%s이(가) 배울 수 없는 기술이 있어요." % mon["name"])
+            out.append([{"slug": pool[s]["slug"], "name": pool[s]["name"], "pp": 0, "maxpp": 0} for s in ms])
+        return out
 
     def _start_battle(self):
         for p in self.players:
@@ -1033,8 +1084,16 @@ class Room:
                 abilityName=m["abilityName"],
                 stats=m["stats"],
                 moves=[
-                    {"name": mv["name"], **{k: move_data(mv["slug"])[k] for k in ("type", "cls", "power", "acc")}}
+                    {
+                        "slug": mv["slug"],
+                        "name": mv["name"],
+                        **{k: move_data(mv["slug"])[k] for k in ("type", "cls", "power", "acc")},
+                    }
                     for mv in m["moves"]
+                ],
+                pool=[
+                    dict(mv, **{k: move_data(mv["slug"])[k] for k in ("type", "cls", "power", "acc")})
+                    for mv in m.get("pool") or []
                 ],
             )
 
