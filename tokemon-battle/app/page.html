@@ -80,6 +80,9 @@ input{border:2px solid var(--line);background:var(--panel);border-radius:10px;pa
 .spin{width:18px;height:18px;border:3px solid var(--hair);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite;flex:none}
 @keyframes spin{to{transform:rotate(360deg)}}
 .note{border-left:4px solid var(--hp-mid);padding:6px 12px;background:var(--panel);margin-top:14px}
+.pickhead{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+.pickhead h2{margin:0}
+.pickhead button{font-size:13px;padding:6px 12px}
 .load{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .load label.btnlike{display:inline-block;border:2px solid var(--line);background:var(--panel);border-radius:10px;padding:10px 14px;cursor:pointer;font-weight:700}
 .load label.btnlike.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
@@ -495,10 +498,22 @@ function pokemonTypes(id, types){
   const known = Array.isArray(types) ? types.filter(t => Object.hasOwn(TYPE, t)) : [];
   return known.length ? [...new Set(known)] : ((GAME && GAME.pokemonTypes[String(id)]) || ['normal']);
 }
+/* 데려갈 포켓몬(스타팅) 기억하기: 포켓몬 고유 id 순서로 이 브라우저에 저장. 폴더를 다시 불러와도 유지 */
+const PICKS_KEY = 'tbb-picks';
+function savePicks(){
+  try{ localStorage.setItem(PICKS_KEY, JSON.stringify(picks.map(i => keyOf(me.mons[i])))); }catch(e){}
+}
+function savedPicks(mons){
+  let keys = null;
+  try{ keys = JSON.parse(localStorage.getItem(PICKS_KEY) || 'null'); }catch(e){}
+  if(!Array.isArray(keys)) return null;  // 한 번도 고른 적 없으면 기본(앞의 6마리)
+  const at = new Map(mons.map((m, i) => [keyOf(m), i]));
+  return keys.map(k => at.get(k)).filter(i => i !== undefined).slice(0, BRING_MAX);  // 놓아준 포켓몬은 빠진다
+}
 function setMons(mons){
   for(const m of mons) m.types = pokemonTypes(m.id, m.types);
   me.mons = mons;
-  picks = mons.slice(0, Math.min(BRING_MAX, mons.length)).map((_, i) => i);
+  picks = savedPicks(mons) || mons.slice(0, Math.min(BRING_MAX, mons.length)).map((_, i) => i);
   focusIdx = mons.length ? 0 : null;
   loadMoves();
 }
@@ -954,8 +969,8 @@ function renderSetup(){
     ${loaded ? `
     <div class="block namerow"><label for="nm"><b>트레이너 이름</b></label><input id="nm" maxlength="12" value="${esc(trainer)}"><span class="sub" style="margin:0">순위와 상대전적에 이 이름으로 보여요.</span></div>
     <div class="block">
-      <h2>데려갈 포켓몬 ${picks.length}/${max}</h2>
-      <p class="sub">대전과 연습 모드에 이 ${max}마리를 데려가요. 누른 순서가 데려가는 순서예요.
+      <div class="pickhead"><h2>데려갈 포켓몬 ${picks.length}/${max}</h2>${picks.length ? '<button id="clearpicks">전부 선택 해제</button>' : ''}</div>
+      <p class="sub">대전과 연습 모드에 이 ${max}마리를 데려가요. 누른 순서가 데려가는 순서이고, 고른 포켓몬은 이 브라우저에 기억해요.
         ${me.mons.length < BRING_MAX && me.mons.length >= BRING_MIN ? `(포켓몬이 ${me.mons.length}마리라 가진 만큼 데려가요)` : ''}</p>
       ${me.mons.length && me.mons.length < BRING_MIN ? `<p class="note">포켓몬이 ${BRING_MIN}마리 이상 있어야 대전할 수 있어요. 지금은 ${me.mons.length}마리예요.</p>` : ''}
       ${me.mons.length ? `${toolsHTML()}${hiddenPicks ? `<p class="sub">고른 포켓몬 중 ${hiddenPicks}마리가 필터로 가려져 있어요.</p>` : ''}<div class="grid">${cards}<div id="detail">${detailHTML()}</div></div>` : `<p class="note">출전할 수 있는 포켓몬이 없어요. PokeTokenBar에서 먼저 포켓몬을 모아 주세요.</p>`}
@@ -976,6 +991,8 @@ function renderSetup(){
     try{ await loadFolder(e.target.files); setBusy(''); renderSetup(); refreshRooms(); }
     catch(err){ setBusy(''); setErr(err.message); }
   };
+  const clr = document.getElementById('clearpicks');
+  if(clr) clr.onclick = () => { picks = []; savePicks(); renderSetup(); };
   const cp = document.getElementById('copypath');
   if(cp) cp.onclick = async () => {
     let ok = false;
@@ -1019,6 +1036,7 @@ function bindCards(){
   app.querySelectorAll('.card').forEach(b => b.onclick = () => {
     const i = +b.dataset.i, at = picks.indexOf(i);
     if(at >= 0) picks.splice(at, 1); else if(picks.length < max) picks.push(i);
+    savePicks();
     focusIdx = i;  // 마지막에 누른 포켓몬을 상세로 보여 준다
     const before = b.getBoundingClientRect().top;
     renderSetup();
