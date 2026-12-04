@@ -83,6 +83,17 @@ input{border:2px solid var(--line);background:var(--panel);border-radius:10px;pa
 .pickhead{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px}
 .pickhead h2{margin:0}
 .pickhead button{font-size:13px;padding:6px 12px}
+.slots{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin-bottom:8px}
+.slot0{position:relative;display:flex;flex-direction:column;align-items:center;gap:2px;min-height:112px;padding:8px 4px;border:2px solid var(--line);border-radius:12px;background:var(--panel);font-weight:400;text-align:center}
+.slot0 > b{position:absolute;top:6px;left:6px;width:20px;height:20px;border-radius:50%;background:var(--ink);color:var(--paper);display:grid;place-items:center;font-size:11px}
+.slot0 img{height:56px;image-rendering:pixelated}
+.slot0 .nm{font-weight:700;font-size:13px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.slot0 .lv{color:var(--soft);font-size:12px}
+.slot0 .x{font-size:11px;color:var(--soft)}
+button.slot0:hover .x{color:var(--hp);font-weight:700}
+.slot0.empty{border-style:dashed;border-color:var(--hair);color:var(--soft);justify-content:center}
+.slot0.empty > b{background:var(--hair)}
+@media (max-width:640px){.slots{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .load{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .load label.btnlike{display:inline-block;border:2px solid var(--line);background:var(--panel);border-radius:10px;padding:10px 14px;cursor:pointer;font-weight:700}
 .load label.btnlike.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
@@ -373,7 +384,7 @@ let chatMsgs = [], lastChat = 0, chatOpen = false;  // 관전 채팅
 let lastEmote = 0, emoteCool = false;  // 선수 감정표현
 const wid = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('');  // 관전 인원 세기용
 let myId = '', prof = null, h2hText = '', endShown = false, endText = '';
-let me = {mons: [], teamMax: 6}, picks = [], selPicks = [], selMoves = {}, selMovesInit = false, selEdit = null, trainer = '', codeIn = '', code = null, pid = null, st = null, timer = null, busy = false;
+let me = {mons: [], teamMax: 6}, picks = [], slots = [], selPicks = [], selMoves = {}, selMovesInit = false, selEdit = null, selDraft = null, trainer = '', codeIn = '', code = null, pid = null, st = null, timer = null, busy = false;
 let lastLog = -1, queue = [], playing = false, built = false, entering = false, sawLobby = false;
 let files = null, folderName = '', openRooms = [], roomsTimer = null;
 /* 앱은 /tokemon-battle/ 처럼 하위 경로에서 열린다. 모든 요청 앞에 붙인다. */
@@ -503,22 +514,32 @@ function pokemonTypes(id, types){
   const known = Array.isArray(types) ? types.filter(t => Object.hasOwn(TYPE, t)) : [];
   return known.length ? [...new Set(known)] : ((GAME && GAME.pokemonTypes[String(id)]) || ['normal']);
 }
-/* 데려갈 포켓몬(스타팅) 기억하기: 포켓몬 고유 id 순서로 이 브라우저에 저장. 폴더를 다시 불러와도 유지 */
+/* 데려갈 포켓몬(스타팅): 칸 bringN() 개. 빠진 자리는 빈칸(null)으로 남고, 아래 목록에서 고르면 첫 빈칸에 들어간다.
+   picks 는 빈칸을 뺀 순서 목록 (대전에 보내는 순서). 포켓몬 고유 id 로 이 브라우저에 저장해 폴더를 다시 불러와도 유지 */
 const PICKS_KEY = 'tbb-picks';
 function savePicks(){
-  try{ localStorage.setItem(PICKS_KEY, JSON.stringify(picks.map(i => keyOf(me.mons[i])))); }catch(e){}
+  picks = slots.filter(i => i != null);
+  try{ localStorage.setItem(PICKS_KEY, JSON.stringify(slots.map(i => i == null ? null : keyOf(me.mons[i])))); }catch(e){}
 }
-function savedPicks(mons){
+function savedSlots(mons){
   let keys = null;
   try{ keys = JSON.parse(localStorage.getItem(PICKS_KEY) || 'null'); }catch(e){}
   if(!Array.isArray(keys)) return null;  // 한 번도 고른 적 없으면 기본(앞의 6마리)
   const at = new Map(mons.map((m, i) => [keyOf(m), i]));
-  return keys.map(k => at.get(k)).filter(i => i !== undefined).slice(0, BRING_MAX);  // 놓아준 포켓몬은 빠진다
+  return keys.map(k => k == null ? null : (at.get(k) ?? null)).slice(0, BRING_MAX);  // 놓아준 포켓몬 자리는 빈칸
+}
+function fitSlots(arr, n){
+  const out = arr.slice(0, n), seen = new Set();
+  for(let k = 0; k < out.length; k++){ if(out[k] != null && seen.has(out[k])) out[k] = null; else seen.add(out[k]); }
+  while(out.length < n) out.push(null);
+  return out;
 }
 function setMons(mons){
   for(const m of mons) m.types = pokemonTypes(m.id, m.types);
   me.mons = mons;
-  picks = savedPicks(mons) || mons.slice(0, Math.min(BRING_MAX, mons.length)).map((_, i) => i);
+  const n = Math.min(BRING_MAX, mons.length);
+  slots = fitSlots(savedSlots(mons) || mons.slice(0, n).map((_, i) => i), n);
+  picks = slots.filter(i => i != null);
   focusIdx = mons.length ? 0 : null;
   loadMoves();
 }
@@ -672,7 +693,7 @@ function cardsHTML(){
   const idx = visibleIdx();
   if(!idx.length) return `<p class="sub" style="grid-column:1 / -1">조건에 맞는 포켓몬이 없어요.</p>`;
   return idx.map(i => {
-    const m = me.mons[i], ord = picks.indexOf(i), u = spriteURL(m.front), nick = nickOf(m);
+    const m = me.mons[i], ord = slots.indexOf(i), u = spriteURL(m.front), nick = nickOf(m);
     const statLabel = view.sort === 'total' || view.sort === 'default' ? `종족 ${bst(m)}` : SORTS[view.sort] && (m.baseStats || {})[view.sort] != null ? `${SORTS[view.sort]} ${(m.baseStats || {})[view.sort]}` : `종족 ${bst(m)}`;
     return `<button class="card ${ord >= 0 ? 'on' : ''} ${i === focusIdx ? 'focus' : ''}" data-i="${i}" aria-pressed="${ord >= 0}">
       <span class="star ${isFav(m) ? 'on' : ''}" data-fav="${i}" role="button" tabindex="0" aria-label="즐겨찾기" title="즐겨찾기"><svg class="favorite-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#favorite-star"/></svg></span>
@@ -681,6 +702,14 @@ function cardsHTML(){
       <div class="nm">${esc(shownName(m))}</div>${nick ? `<div class="sp">${esc(m.name)}</div>` : ''}
       <div class="lv">Lv.${m.level}<span class="bst">${esc(statLabel)}</span></div>
       <div class="chips">${rarityTag(m)}${m.types.map(chip).join('')}</div></button>`;
+  }).join('');
+}
+function slotsHTML(){
+  return slots.map((i, k) => {
+    if(i == null) return `<div class="slot0 empty" role="listitem"><b>${k + 1}</b><span>빈칸</span></div>`;
+    const m = me.mons[i], u = spriteURL(m.front);
+    return `<button class="slot0" role="listitem" data-slot="${k}" title="눌러서 스타팅에서 빼기" aria-label="${k + 1}번 ${esc(shownName(m))} 빼기">
+      <b>${k + 1}</b>${u ? `<img src="${esc(u)}" alt="">` : ''}<span class="nm">${esc(shownName(m))}</span><span class="lv">Lv.${m.level}</span><span class="x" aria-hidden="true">빼기</span></button>`;
   }).join('');
 }
 function toolsHTML(){
@@ -1024,8 +1053,9 @@ function renderSetup(){
     ${loaded ? `
     <div class="block namerow"><label for="nm"><b>트레이너 이름</b></label><input id="nm" maxlength="12" value="${esc(trainer)}"><span class="sub" style="margin:0">순위와 상대전적에 이 이름으로 보여요.</span></div>
     <div class="block">
-      <div class="pickhead"><h2>데려갈 포켓몬 ${picks.length}/${max}</h2>${picks.length ? '<button id="clearpicks">전부 선택 해제</button>' : ''}</div>
-      <p class="sub">대전과 연습 모드에 이 ${max}마리를 데려가요. 누른 순서가 데려가는 순서이고, 고른 포켓몬은 이 브라우저에 기억해요.
+      <div class="pickhead"><h2>스타팅 ${picks.length}/${max}</h2>${picks.length ? '<button id="clearpicks">전부 선택 해제</button>' : ''}</div>
+      <div class="slots" role="list" aria-label="스타팅">${slotsHTML()}</div>
+      <p class="sub">대전과 연습 모드에 이 ${max}마리를 데려가요. 위 칸을 누르면 빠져서 빈칸이 되고, 아래 목록에서 누르면 첫 빈칸에 들어가요. 칸 순서가 데려가는 순서이고, 이 브라우저에 기억해요.
         ${me.mons.length < BRING_MAX && me.mons.length >= BRING_MIN ? `(포켓몬이 ${me.mons.length}마리라 가진 만큼 데려가요)` : ''}</p>
       ${me.mons.length && me.mons.length < BRING_MIN ? `<p class="note">포켓몬이 ${BRING_MIN}마리 이상 있어야 대전할 수 있어요. 지금은 ${me.mons.length}마리예요.</p>` : ''}
       ${me.mons.length ? `${toolsHTML()}${hiddenPicks ? `<p class="sub">고른 포켓몬 중 ${hiddenPicks}마리가 필터로 가려져 있어요.</p>` : ''}<div class="grid">${cards}<div id="detail">${detailHTML()}</div></div>` : `<p class="note">출전할 수 있는 포켓몬이 없어요. PokeTokenBar에서 먼저 포켓몬을 모아 주세요.</p>`}
@@ -1047,7 +1077,12 @@ function renderSetup(){
     catch(err){ setBusy(''); setErr(err.message); }
   };
   const clr = document.getElementById('clearpicks');
-  if(clr) clr.onclick = () => { picks = []; savePicks(); renderSetup(); };
+  if(clr) clr.onclick = () => { slots = slots.map(() => null); savePicks(); setErr(''); renderSetup(); };
+  app.querySelectorAll('[data-slot]').forEach(b => b.onclick = () => {
+    const k = +b.dataset.slot;
+    if(slots[k] == null) return;
+    slots[k] = null; savePicks(); setErr(''); renderSetup();
+  });
   const cp = document.getElementById('copypath');
   if(cp) cp.onclick = async () => {
     let ok = false;
@@ -1090,13 +1125,18 @@ function bindCards(){
   if(m && fb) fb.onclick = () => { toggleFav(focusIdx); refreshGrid(); };
   if(m) bindDetailMoves(m);
   app.querySelectorAll('.card').forEach(b => b.onclick = () => {
-    const i = +b.dataset.i, at = picks.indexOf(i);
-    if(at >= 0) picks.splice(at, 1); else if(picks.length < max) picks.push(i);
-    savePicks();
-    if(focusIdx !== i) detailEdit = false;  // 다른 포켓몬이면 기술 고르기는 닫는다
+    const i = +b.dataset.i;
+    let msg = '';
+    if(!slots.includes(i)){  // 스타팅에 없으면 첫 빈칸으로. 빼는 건 위 스타팅 칸에서
+      const hole = slots.indexOf(null);
+      if(hole >= 0){ slots[hole] = i; savePicks(); }
+      else msg = '스타팅에 빈칸이 없어요. 위 스타팅에서 뺄 포켓몬을 먼저 눌러 주세요.';
+    }
+    if(focusIdx !== i){ detailEdit = false; detailDraft = null; }  // 다른 포켓몬이면 기술 고르기는 저장하지 않고 닫는다
     focusIdx = i;  // 마지막에 누른 포켓몬을 상세로 보여 준다
     const before = b.getBoundingClientRect().top;
     renderSetup();
+    setErr(msg);  // 다시 그린 뒤에 (다시 그리면 안내 줄이 비워진다)
     // 위쪽 줄에 열려 있던 상세가 닫히면 화면이 밀리므로, 누른 카드가 제자리에 보이게 맞춘다
     const nb = app.querySelector(`.card[data-i="${i}"]`);
     if(nb) window.scrollBy(0, nb.getBoundingClientRect().top - before);
