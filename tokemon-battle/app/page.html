@@ -863,12 +863,13 @@ function detailHTML(){
         <table class="ivt"><thead><tr><th>능력치</th><th class="n">종족값</th><th>개체값</th><th class="n"></th><th class="n" title="트레이닝으로 얻는 노력값 (능력치마다 최대 252)">노력값</th><th class="n">실제</th></tr></thead><tbody>${ivRows}</tbody></table>
         <p class="sub" style="margin:6px 0 0">개체값 합계 ${ivSum} / 186 · 노력값 합계 ${evTotal(evsOf(m))} / 510 (트레이닝으로 올려요)</p></div>
       <div><div class="mvhead"><h3>기술${changed ? ' <span class="chg">바꾼 기술 · 다음 대전에 가져가요</span>' : ''}</h3>
-        <span>${changed ? '<button id="mvreset">지금 기술로</button>' : ''}<button id="mvedit" aria-expanded="${detailEdit}">${detailEdit ? '닫기' : '기술 바꾸기'}</button></span></div>
+        <span>${changed ? '<button id="mvreset">지금 기술로</button>' : ''}<button id="mvedit" aria-expanded="${detailEdit}">${detailEdit ? '취소' : '기술 바꾸기'}</button></span></div>
         ${detailEdit ? detailPickerHTML(m) : ''}${moves}</div>
     </div></div>`;
 }
 /* 내 포켓몬 상세에서 기술 미리 고르기. 저장은 팀 공개 화면과 같은 곳(tbb-moves, 포켓몬 고유 id) */
-let detailEdit = false;
+let detailEdit = false, detailDraft = null;  // 고르는 중인 기술 (저장 전)
+const needMoves = pool => Math.min(4, (pool || []).length);  // 저장하려면 골라야 하는 수
 const poolCache = {};  // 포켓몬 고유 id -> 후보 [{slug, name, lv, type, ...}]
 function savedSlugs(m){ return savedMoveMap()[keyOf(m)] || null; }
 function effectiveMoves(m){
@@ -888,29 +889,38 @@ async function loadPool(m){
 function detailPickerHTML(m){
   const pool = poolCache[keyOf(m)];
   if(!pool) return '<p class="sub">기술 후보를 불러오는 중…</p>';
-  const cur = savedSlugs(m) || (m.moves || []).map(x => x.slug);
-  return `<div class="mvpick" id="dmvpick" style="margin-bottom:8px"><div class="hd"><b>${cur.length}/4 · 다음 대전에 가져갈 기술</b></div>
+  const cur = detailDraft || [], need = needMoves(pool);
+  return `<div class="mvpick" id="dmvpick" style="margin-bottom:8px"><div class="hd"><b>${cur.length}/${need} · 다음 대전에 가져갈 기술</b>
+    <span><button id="mvsave" class="primary" ${cur.length === need ? '' : 'disabled'}>저장</button></span></div>
     <div class="ls">${pool.map(mv => `<button data-dslug="${esc(mv.slug)}" class="${cur.includes(mv.slug) ? 'on' : ''}" aria-pressed="${cur.includes(mv.slug)}">
       <span><span style="color:${(TYPE[mv.type] || [])[1] || 'inherit'}">●</span> ${esc(mv.name)}</span>
       <small>${mv.power ? '위력 ' + mv.power : CLS[mv.cls] || ''} · ${mv.lv ? 'Lv.' + mv.lv : '지금'}</small></button>`).join('')}</div>
-    <p class="sub" style="margin:6px 0 0">지금 기술과 Lv.${m.level}까지 배우는 기술 중 1~4개. 팀 공개 화면에서 이 기술이 미리 골라져 있어요.</p></div>`;
+    <p class="sub" style="margin:6px 0 0">지금 기술과 Lv.${m.level}까지 배우는 기술 중 ${need}개를 골라야 저장돼요. 누르면 선택, 다시 누르면 해제. 팀 공개 화면에서 이 기술이 미리 골라져 있어요.</p></div>`;
 }
 function bindDetailMoves(m){
   const ed = document.getElementById('mvedit');
   if(ed) ed.onclick = async () => {
-    detailEdit = !detailEdit; refreshGrid();
+    detailEdit = !detailEdit; setErr('');
+    detailDraft = detailEdit ? (savedSlugs(m) || (m.moves || []).map(x => x.slug)).slice() : null;  // 지금 기술이 골라진 채로 시작
+    refreshGrid();
     if(detailEdit && !poolCache[keyOf(m)]){ try{ await loadPool(m); }catch(e){ setErr(e.message); } refreshGrid(); }
   };
+  const sv = document.getElementById('mvsave');
+  if(sv) sv.onclick = () => {
+    const cur = detailDraft || [];
+    if(cur.length !== needMoves(poolCache[keyOf(m)])) return;
+    const same = cur.length === (m.moves || []).length && cur.every((x, k) => x === m.moves[k].slug);
+    rememberMoves({key: keyOf(m)}, same ? null : cur);
+    detailEdit = false; detailDraft = null; setErr(''); refreshGrid();
+  };
   const rs = document.getElementById('mvreset');
-  if(rs) rs.onclick = () => { rememberMoves({key: keyOf(m)}, null); refreshGrid(); };
+  if(rs) rs.onclick = () => { rememberMoves({key: keyOf(m)}, null); detailEdit = false; detailDraft = null; refreshGrid(); };
   app.querySelectorAll('[data-dslug]').forEach(b => b.onclick = () => {
-    const cur = (savedSlugs(m) || (m.moves || []).map(x => x.slug)).slice(), at = cur.indexOf(b.dataset.dslug);
-    if(at >= 0){ if(cur.length > 1) cur.splice(at, 1); else return setErr('기술은 하나 이상 있어야 해요.'); }
+    const cur = detailDraft || (detailDraft = []), at = cur.indexOf(b.dataset.dslug);
+    if(at >= 0) cur.splice(at, 1);
     else if(cur.length < 4) cur.push(b.dataset.dslug);
     else return setErr('기술은 4개까지예요. 빼고 싶은 기술을 먼저 눌러 주세요.');
     setErr('');
-    const same = cur.length === (m.moves || []).length && cur.every((x, k) => x === m.moves[k].slug);
-    rememberMoves({key: keyOf(m)}, same ? null : cur);
     refreshGrid();
   });
 }
@@ -1330,7 +1340,7 @@ async function enter(asHost, joinCode){
 
 /* ---------- 대전: 상태 받기 ---------- */
 function startPolling(){
-  st = null; lastLog = -1; queue = []; playing = false; built = false; sawLobby = false; selPicks = []; selMoves = {}; selMovesInit = false; selEdit = null; h2hText = ''; endShown = false; endText = ''; h2hStartId = null;
+  st = null; lastLog = -1; queue = []; playing = false; built = false; sawLobby = false; selPicks = []; selMoves = {}; selMovesInit = false; selEdit = null; selDraft = null; h2hText = ''; endShown = false; endText = ''; h2hStartId = null;
   chatMsgs = []; lastChat = 0; lastEmote = 0;
   clearInterval(timer);
   timer = setInterval(poll, 700);
@@ -1544,15 +1554,16 @@ function chosenMoves(m, i){
   return ch.map(slug => m.pool.find(x => x.slug === slug)).filter(Boolean);
 }
 function movePickerHTML(m, i){
-  const cur = selMoves[i] || m.moves.map(x => x.slug);
+  const cur = selDraft || [], need = needMoves(m.pool);
   const cls = {physical: '물리', special: '특수', status: '변화'};
   return `<div class="mvpick" id="mvpick" role="group" aria-label="${esc(m.name)} 기술 고르기">
-    <div class="hd"><b>${esc(m.name)} 기술 고르기 ${cur.length}/4</b>
-      <span><button data-reset ${selMoves[i] ? '' : 'disabled'}>지금 기술로</button><button data-close>닫기</button></span></div>
+    <div class="hd"><b>${esc(m.name)} 기술 고르기 ${cur.length}/${need}</b>
+      <span><button data-save class="primary" ${cur.length === need ? '' : 'disabled'}>저장</button><button data-reset ${selMoves[i] ? '' : 'disabled'}>지금 기술로</button><button data-close>취소</button></span></div>
     <div class="ls">${m.pool.map(mv => `<button data-slug="${esc(mv.slug)}" class="${cur.includes(mv.slug) ? 'on' : ''}" aria-pressed="${cur.includes(mv.slug)}"
       title="${esc((TYPE[mv.type] || [mv.type])[0])} · ${cls[mv.cls] || ''}${mv.power ? ' · 위력 ' + mv.power : ''}${mv.acc ? ' · 명중 ' + mv.acc : ''}">
       <span><span style="color:${(TYPE[mv.type] || [])[1] || 'inherit'}">●</span> ${esc(mv.name)}</span>
-      <small>${mv.power ? '위력 ' + mv.power : cls[mv.cls] || ''} · ${mv.lv ? 'Lv.' + mv.lv : '지금'}</small></button>`).join('')}</div></div>`;
+      <small>${mv.power ? '위력 ' + mv.power : cls[mv.cls] || ''} · ${mv.lv ? 'Lv.' + mv.lv : '지금'}</small></button>`).join('')}</div>
+    <p class="sub" style="margin:6px 0 0">${need}개를 골라야 저장돼요. 누르면 선택, 다시 누르면 해제.</p></div>`;
 }
 function placeUnderRow(panel, i){
   // 누른 카드가 있는 줄 바로 아래로 옮긴다 (아래로 스크롤하지 않아도 되게)
@@ -1610,24 +1621,35 @@ function renderSelect(){
     if(at >= 0) selPicks.splice(at, 1); else if(selPicks.length < n) selPicks.push(i);
     renderSelect();
   });
-  app.querySelectorAll('[data-mv]').forEach(b => b.onclick = () => { selEdit = selEdit === +b.dataset.mv ? null : +b.dataset.mv; renderSelect(); });
+  app.querySelectorAll('[data-mv]').forEach(b => b.onclick = () => {
+    const i = +b.dataset.mv;
+    selEdit = selEdit === i ? null : i; setErr('');
+    const mon = selEdit === null ? null : st.select.players[seat].roster[selEdit];
+    selDraft = mon ? (selMoves[selEdit] || mon.moves.map(x => x.slug)).slice() : null;  // 지금 기술이 골라진 채로 시작
+    renderSelect();
+  });
   const mp = document.getElementById('mvpick');
   if(mp){
     placeUnderRow(mp, selEdit);
     const mon = st.select.players[seat].roster[selEdit];
     mp.querySelectorAll('[data-slug]').forEach(b => b.onclick = () => {
-      const cur = (selMoves[selEdit] || mon.moves.map(x => x.slug)).slice(), at = cur.indexOf(b.dataset.slug);
-      if(at >= 0){ if(cur.length > 1) cur.splice(at, 1); }
+      const cur = selDraft || (selDraft = []), at = cur.indexOf(b.dataset.slug);
+      if(at >= 0) cur.splice(at, 1);
       else if(cur.length < 4) cur.push(b.dataset.slug);
       else return setErr('기술은 4개까지예요. 빼고 싶은 기술을 먼저 눌러 주세요.');
       setErr('');
-      const same = cur.length === mon.moves.length && cur.every((x, k) => x === mon.moves[k].slug);
-      if(same) delete selMoves[selEdit]; else selMoves[selEdit] = cur;
-      rememberMoves(mon, selMoves[selEdit] || null);
       renderSelect();
     });
-    mp.querySelector('[data-reset]').onclick = () => { delete selMoves[selEdit]; rememberMoves(mon, null); renderSelect(); };
-    mp.querySelector('[data-close]').onclick = () => { selEdit = null; renderSelect(); };
+    mp.querySelector('[data-save]').onclick = () => {
+      const cur = selDraft || [];
+      if(cur.length !== needMoves(mon.pool)) return;
+      const same = cur.length === mon.moves.length && cur.every((x, k) => x === mon.moves[k].slug);
+      if(same) delete selMoves[selEdit]; else selMoves[selEdit] = cur.slice();
+      rememberMoves(mon, selMoves[selEdit] || null);
+      selEdit = null; selDraft = null; setErr(''); renderSelect();
+    };
+    mp.querySelector('[data-reset]').onclick = () => { delete selMoves[selEdit]; rememberMoves(mon, null); selEdit = null; selDraft = null; renderSelect(); };
+    mp.querySelector('[data-close]').onclick = () => { selEdit = null; selDraft = null; setErr(''); renderSelect(); };
   }
   const cf = document.getElementById('confirm');
   if(cf) cf.onclick = async () => {
